@@ -14,7 +14,7 @@ allowed-tools: Bash, Read, Glob, Grep
 ```bash
 nxv search python                        # All python packages (most recent per version)
 nxv search python 2.7                    # Filter by version (prefix match)
-nxv search python --exact                # Exact attribute name only
+nxv search python --exact                # Exact attribute path only
 nxv search "json parser" --desc          # Full-text search package descriptions
 nxv run python 2.7                       # Resolve and open a pinned shell
 nxv run python 3.11 --with nodejs@20     # Multi-package shell
@@ -80,7 +80,7 @@ Find packages and the commits where each version existed:
 nxv search python                                    # Recent per (pkg, version)
 nxv search python 3.11                               # Version prefix filter
 nxv search python 2.7.3 --all-depths                 # Include nested package-set members
-nxv search python --exact                            # Exact attribute name only
+nxv search python --exact                            # Exact attribute path only
 nxv search python --license MIT                      # Filter by license
 nxv search python --sort date --reverse              # Oldest first
 nxv search "web server" --desc                       # FTS5 description search
@@ -333,7 +333,7 @@ All paths are under `/api/v1`. Wrapped responses always look like `{ "data": ...
 | --------- | ------- | ------------------------------------ |
 | `q`       | string  | Search query (required)              |
 | `version` | string  | Version filter (prefix match)        |
-| `exact`   | boolean | Exact attribute name match           |
+| `exact`   | boolean | Exact attribute path match           |
 | `all_depths` | boolean | Include every attribute depth; requires `version` |
 | `license` | string  | License filter                       |
 | `sort`    | string  | `relevance` (default), `date`, `version`, or `name` |
@@ -456,7 +456,7 @@ Most users never need these — they consume a pre-built published index via `nx
 | `NXV_FRONTEND_DIR`       | `nxv serve` reads frontend assets from disk on every request (dev mode)|
 | `NXV_RELEASES_URL`       | Override releases.nixos.org S3 endpoint for `nxv index`                |
 | `NXV_GITHUB_API_BASE`    | Override GitHub API base URL for `nxv update`                          |
-| `GITHUB_TOKEN`           | Optional GitHub token for `nxv index --head-eval`                      |
+| `GITHUB_TOKEN`           | Optional GitHub token for `nxv update` and `nxv index --head-eval`     |
 | `NO_COLOR`               | Disable ANSI colors when set to any non-empty value                    |
 
 ## Data Paths
@@ -527,7 +527,7 @@ curl -s "https://nxv.urandom.io/api/v1/stats" | \
 - **Just want a python 2.7 shell?** Run `nxv run python 2.7`; nxv resolves the best match and handles old pre-flake revisions automatically.
 - **Use `--exact`** when one exact attribute is required. Default version searches stay within the shallowest matching tier; use `--all-depths` only when nested variants are intentional.
 - **Use `--desc`** for fuzzy intent ("a package that does X") instead of exact name searches.
-- **Set `NXV_API_URL=https://nxv.urandom.io`** to skip the ~220MB index download entirely if you only need occasional lookups.
+- **Set `NXV_API_URL=https://nxv.urandom.io`** to skip the ~240MB index download entirely if you only need occasional lookups.
 - **Sync regularly**: the public index is republished every 6 hours (`publish-index.yml`); `nxv sync` pulls the latest.
 - **For CI**: run `nxv sync`; it never checks for or replaces the application.
 

@@ -21,15 +21,15 @@ nixpkgs checkout. It ingests channel-release snapshots from releases.nixos.org:
 
 - **2020-06 onward**: every channel release ships a `packages.json.br` (~380 MB
   decompressed) that enumerates all ~144k attributes — including nested package
-  sets (`python3Packages.*`, `haskellPackages.*`, `nodePackages.*`, ...) — with
-  versions and metadata. No Nix evaluation is needed for this era.
+  sets (`python313Packages.*`, `haskellPackages.*`, `nodePackages.*`, ...) —
+  with versions and metadata. No Nix evaluation is needed for this era.
 - **2020-03-27 → 2020-06**: `packages.json.br` first appears on 2020-03-27, but
   the boundary falls mid-release-name (`20.09pre`), so the source is settled by
   probing each release rather than inferred from its date. Ordinary runs cover
   this window — a probe costs one request and no evaluation.
 - **2016-09 → 2020-03-27**: releases predate `packages.json` entirely. Opt in
   with `--backfill-evals` to evaluate each release's `nixexprs.tar.xz` with
-  `nix-env` (the only path that requires `nix`).
+  `nix-env` (requires `nix`).
 
 Every stored commit is a real Hydra-built channel commit: the
 `(attribute, version)` pair was verifiably present at both ends of its range.
@@ -143,11 +143,12 @@ nxv index --since 2023-01-01 --until 2024-01-01
 ### Data-Quality Gates
 
 Monitors check each snapshot **before** anything is written: attribute count
-floors, rolling baselines, sentinel packages (firefox, thunderbird, nh,
-python3Packages.requests), birth/death anomalies, and head lag. With `--strict`,
-warnings become fatal. CI deliberately omits `--strict` so valid ingested
-progress is published first, then fails the workflow on anomalies in the final
-alerting step. `--report report.json` writes the end-of-run coverage report.
+floors, rolling baselines, sentinel packages (`firefox`, `thunderbird`, `nh`,
+`python*Packages.requests`), birth/death anomalies, and head lag. With
+`--strict`, warnings become fatal. CI deliberately omits `--strict` so valid
+ingested progress is published first, then fails the workflow on anomalies in
+the final alerting step. `--report report.json` writes the end-of-run coverage
+report.
 
 ### Staying Current During Channel Stalls
 
@@ -175,14 +176,15 @@ nxv publish --output ./publish --sign --secret-key ./nxv.key
 
 | File                    | Size    | Description                        |
 | ----------------------- | ------- | ---------------------------------- |
-| `index.db.zst`          | ~220 MB | Zstd-compressed SQLite database    |
-| `bloom.bin`             | ~330 KB | Bloom filter for fast lookups      |
+| `index.db.zst`          | ~240 MB | Zstd-compressed SQLite database    |
+| `bloom.bin`             | ~350 KB | Bloom filter for fast lookups      |
 | `manifest.json`         | ~1 KB   | Metadata with checksums            |
 | `manifest.json.minisig` | ~1 KB   | minisign signature (when `--sign`) |
 
 ### Hosting
 
-Upload artifacts to any HTTP server. Update your manifest's `url_prefix`:
+Upload artifacts to any HTTP server. Pass `--url-prefix` to `nxv publish` so the
+generated manifest points to your host:
 
 ```bash
 nxv publish --output ./publish \
@@ -244,7 +246,7 @@ CREATE TABLE package_versions (
     first_commit_date INTEGER NOT NULL,  -- Unix timestamp (seconds)
     last_commit_hash TEXT NOT NULL,      -- Latest channel commit observed with this version
     last_commit_date INTEGER NOT NULL,   -- Unix timestamp (seconds)
-    attribute_path TEXT NOT NULL,  -- e.g., "python3Packages.requests"
+    attribute_path TEXT NOT NULL,  -- e.g., "python313Packages.requests"
     description TEXT,
     license TEXT,                  -- JSON array
     homepage TEXT,
@@ -288,12 +290,21 @@ CREATE INDEX idx_packages_search_nocase ON package_versions(
     first_commit_date DESC
 );
 
+-- Derived cache of distinct attribute paths (for fast completions/lookups)
+CREATE TABLE package_attrs (
+    attribute_path TEXT PRIMARY KEY,
+    attribute_path_lc TEXT NOT NULL
+) WITHOUT ROWID;
+
 -- Metadata
 CREATE TABLE meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 ```
+
+Additional secondary indexes on `package_versions`, `package_attrs`, and
+`releases` are created alongside these tables (omitted above for brevity).
 
 ### Key Design: One Row Per Version Range
 

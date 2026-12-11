@@ -69,17 +69,18 @@ GET /api/v1/search
 | ------------ | ------- | ---------------------------------------------------------------------------- |
 | `q`          | string  | Search query (required)                                                      |
 | `version`    | string  | Version filter (prefix match)                                                |
-| `exact`      | boolean | Exact name match                                                             |
+| `exact`      | boolean | Exact attribute path match                                                   |
 | `all_depths` | boolean | Include every attribute depth; requires `version` and conflicts with `exact` |
 | `license`    | string  | License filter                                                               |
 | `sort`       | string  | Sort order: relevance (default), date, version, name                         |
 | `reverse`    | boolean | Reverse sort                                                                 |
-| `limit`      | integer | Max results (default: 50, capped at 100)                                     |
+| `limit`      | integer | Max results (default: 50, capped at 100; `0` maps to 100)                    |
 | `offset`     | integer | Results to skip (default: 0)                                                 |
 
 ::: tip Description Search
 
-Description search uses a separate endpoint:
+Description search uses a separate endpoint supporting `q`, `license`, `sort`
+(`relevance`, `date`, `version`, `name`), `reverse`, `limit`, and `offset`:
 `GET /api/v1/search/description?q=<query>&limit=50&offset=0`
 
 :::
@@ -98,12 +99,12 @@ curl "http://localhost:8080/api/v1/search?q=python&version=3.11&limit=5"
     {
       "id": 1,
       "attribute_path": "python311",
-      "name": "python311",
+      "name": "python3",
       "version": "3.11.4",
       "description": "A high-level dynamically-typed programming language",
       "license": ["Python-2.0"],
       "homepage": "https://www.python.org",
-      "maintainers": ["Fabian Affolter"],
+      "maintainers": ["mweinelt"],
       "platforms": ["x86_64-linux", "aarch64-darwin"],
       "source_path": "pkgs/development/interpreters/python/cpython/default.nix",
       "known_vulnerabilities": null,
@@ -295,7 +296,7 @@ curl "http://localhost:8080/api/v1/metrics"
 
 ## Error Responses
 
-All errors return a JSON object:
+Application errors return a JSON object:
 
 ```json
 {
@@ -303,6 +304,9 @@ All errors return a JSON object:
   "message": "Package 'foobar' not found"
 }
 ```
+
+Rate-limit (`429`) responses from the rate limiter and malformed query-string
+extraction errors (`400`) return plain text instead of this JSON envelope.
 
 **HTTP Status Codes:**
 

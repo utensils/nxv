@@ -29,7 +29,7 @@ nxv search <PACKAGE> [VERSION]
 | Flag                      | Description                                          |
 | ------------------------- | ---------------------------------------------------- |
 | `-V, --version <VERSION>` | Filter by version (alternative to positional)        |
-| `-e, --exact`             | Exact name match only                                |
+| `-e, --exact`             | Exact attribute path match only                      |
 | `--all-depths`            | Include nested attribute depths in a version search  |
 | `--desc`                  | Search in descriptions (full-text)                   |
 | `--license <LICENSE>`     | Filter by license                                    |
@@ -199,7 +199,7 @@ nxv update
 | Local           | Downloads, verifies SHA-256, atomically swaps the binary           |
 | Nix             | Leaves binary alone; prints `nix profile upgrade nxv` / flake hint |
 | `cargo install` | Leaves binary alone; prints `cargo install --locked nxv`           |
-| Homebrew        | Leaves binary alone; prints `brew upgrade nxv` (or reinstall)      |
+| Homebrew        | Leaves binary alone; prints `brew upgrade nxv`                     |
 
 Set `GITHUB_TOKEN` to avoid unauthenticated rate limits when calling the GitHub
 API. If GitHub rejects the token (401 — e.g. a stale token exported by a dev
@@ -418,12 +418,12 @@ agents (the generic cross-agent `.agents/skills` directory)
 
 **Install/uninstall options:**
 
-| Flag           | Description                                               |
-| -------------- | --------------------------------------------------------- |
-| `--project`    | Use project-level skill directories under the current dir |
-| `--dir <PATH>` | Project directory to operate on (implies `--project`)     |
-| `--detected`   | Install for agents detected from user configuration       |
-| `--all`        | Install for all supported agents (install only)           |
+| Flag           | Description                                                        |
+| -------------- | ------------------------------------------------------------------ |
+| `--project`    | Use project-level skill directories under the current dir          |
+| `--dir <PATH>` | Project directory to operate on (implies `--project`)              |
+| `--detected`   | Install for agents detected from user configuration (install only) |
+| `--all`        | Install for all supported agents (install only)                    |
 
 **List options:**
 
@@ -457,9 +457,9 @@ an error and writes nothing. Shared project paths are deduplicated.
 Human-readable table with colors:
 
 ```
-Package          Version   Commit    Date         Description
-python311        3.11.4    abc1234   2023-06-15   High-level dynamically-typed programming language
-python311        3.11.3    def5678   2023-04-05   High-level dynamically-typed programming language
+Package    Version  Commit                                    Date        Description
+python311  3.11.4   abc1234567890abcdef1234567890abcdef12345  2023-06-15  High-level dynamically-typed programming language
+python311  3.11.3   def5678901234abcdef5678901234abcdef56789  2023-04-05  High-level dynamically-typed programming language
 ```
 
 ### json

@@ -76,8 +76,10 @@ nxv index --retry-failed
 
 ### Environment
 
-`NXV_RELEASES_URL` overrides the releases.nixos.org S3 endpoint (tests,
-mirrors).
+- `NXV_RELEASES_URL` overrides the releases.nixos.org S3 endpoint (tests,
+  mirrors; default `https://nix-releases.s3.amazonaws.com`).
+- `GITHUB_TOKEN` optionally authenticates GitHub API requests during
+  `nxv index --head-eval`.
 
 ---
 
@@ -86,7 +88,7 @@ mirrors).
 The git-walking indexer's `nxv backfill` and `nxv reset` subcommands are
 retired: package metadata now comes from channel snapshots (see `nxv index`),
 and the snapshot indexer does not use a local nixpkgs checkout. Both remain as
-hidden stubs that print a deprecation notice.
+hidden stubs that exit with a deprecation error.
 
 ---
 
@@ -138,8 +140,8 @@ backward-compatible schema changes. Publishing a schema-4 index with
 
 | File                    | Size    | Description                            |
 | ----------------------- | ------- | -------------------------------------- |
-| `index.db.zst`          | ~220 MB | Zstd-compressed SQLite database        |
-| `bloom.bin`             | ~330 KB | Bloom filter for fast negative lookups |
+| `index.db.zst`          | ~240 MB | Zstd-compressed SQLite database        |
+| `bloom.bin`             | ~350 KB | Bloom filter for fast negative lookups |
 | `manifest.json`         | ~1 KB   | Metadata with checksums                |
 | `manifest.json.minisig` | ~1 KB   | minisign signature (when `--sign`)     |
 
@@ -196,12 +198,12 @@ nxv keygen [OPTIONS]
 
 ### Options
 
-| Flag                  | Default             | Description                   |
-| --------------------- | ------------------- | ----------------------------- |
-| `--secret-key <PATH>` | `./nxv.key`         | Secret key output path        |
-| `--public-key <PATH>` | `./nxv.pub`         | Public key output path        |
-| `--comment <TEXT>`    | `"nxv signing key"` | Comment embedded in key files |
-| `--force`             | `false`             | Overwrite existing key files  |
+| Flag                      | Default             | Description                   |
+| ------------------------- | ------------------- | ----------------------------- |
+| `-s, --secret-key <PATH>` | `./nxv.key`         | Secret key output path        |
+| `-p, --public-key <PATH>` | `./nxv.pub`         | Public key output path        |
+| `-c, --comment <TEXT>`    | `"nxv signing key"` | Comment embedded in key files |
+| `-f, --force`             | `false`             | Overwrite existing key files  |
 
 ### Generated Files
 

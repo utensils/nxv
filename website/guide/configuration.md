@@ -33,18 +33,26 @@ the index.
 These index variables apply to `nxv sync`. `nxv update` only updates the
 application and does not read index configuration.
 
+### Application Updates & GitHub API
+
+| Variable              | Description                                                        | Default                  |
+| --------------------- | ------------------------------------------------------------------ | ------------------------ |
+| `GITHUB_TOKEN`        | Optional GitHub token for `nxv update` and `nxv index --head-eval` | None                     |
+| `NXV_GITHUB_API_BASE` | Override GitHub API base URL used by `nxv update`                  | `https://api.github.com` |
+
 ### Server
 
-| Variable                 | Description                                                    | Default     |
-| ------------------------ | -------------------------------------------------------------- | ----------- |
-| `NXV_HOST`               | Server bind address                                            | `127.0.0.1` |
-| `NXV_PORT`               | Server listen port                                             | `8080`      |
-| `NXV_RATE_LIMIT`         | Rate limit per IP (requests/sec)                               | None        |
-| `NXV_RATE_LIMIT_BURST`   | Rate limit burst size                                          | `2x rate`   |
-| `NXV_MAX_DB_CONNECTIONS` | Maximum concurrent database operations                         | `32`        |
-| `NXV_DB_TIMEOUT_SECS`    | Per-operation database timeout in seconds                      | `30`        |
-| `NXV_LOG_FORMAT`         | Set to `json` for structured logs (combine with `RUST_LOG`)    | Plain text  |
-| `NXV_FRONTEND_DIR`       | Serve frontend assets from this directory (disables 24h cache) | Embedded    |
+| Variable                 | Description                                                    | Default                         |
+| ------------------------ | -------------------------------------------------------------- | ------------------------------- |
+| `NXV_HOST`               | Server bind address                                            | `127.0.0.1`                     |
+| `NXV_PORT`               | Server listen port                                             | `8080`                          |
+| `NXV_RATE_LIMIT`         | Rate limit per IP (requests/sec)                               | None                            |
+| `NXV_RATE_LIMIT_BURST`   | Rate limit burst size                                          | `2x rate`                       |
+| `NXV_MAX_DB_CONNECTIONS` | Maximum concurrent database operations                         | `32`                            |
+| `NXV_DB_TIMEOUT_SECS`    | Per-operation database timeout in seconds                      | `30`                            |
+| `RUST_LOG`               | Log filter directive (`tracing_subscriber` syntax)             | `nxv=info,tower_http=info,warn` |
+| `NXV_LOG_FORMAT`         | Set to `json` for structured logs (combine with `RUST_LOG`)    | Plain text                      |
+| `NXV_FRONTEND_DIR`       | Serve frontend assets from this directory (disables 24h cache) | Embedded                        |
 
 `NXV_FRONTEND_DIR` is intended for development: set it to the checkout's
 `frontend/` directory and edits to `index.html`, `app.js`, `favicon.svg`,
@@ -56,12 +64,10 @@ with a 24h `Cache-Control`.
 
 These only apply to builds with the `indexer` feature:
 
-| Variable              | Description                                              | Default              |
-| --------------------- | -------------------------------------------------------- | -------------------- |
-| `NXV_SECRET_KEY`      | Minisign secret key (path or contents) for `nxv publish` | None                 |
-| `NXV_RELEASES_URL`    | Override the releases.nixos.org endpoint for `nxv index` | `releases.nixos.org` |
-| `GITHUB_TOKEN`        | Optional GitHub token for `nxv index --head-eval`        | None                 |
-| `NXV_GITHUB_API_BASE` | Override GitHub API base URL used by `nxv update`        | `api.github.com`     |
+| Variable           | Description                                              | Default                                 |
+| ------------------ | -------------------------------------------------------- | --------------------------------------- |
+| `NXV_SECRET_KEY`   | Minisign secret key (path or contents) for `nxv publish` | None                                    |
+| `NXV_RELEASES_URL` | Override the releases.nixos.org endpoint for `nxv index` | `https://nix-releases.s3.amazonaws.com` |
 
 ### Output
 

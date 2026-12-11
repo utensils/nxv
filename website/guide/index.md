@@ -16,17 +16,17 @@ installation required.
 ### Run Directly (No Install)
 
 ```bash
-# Run directly via Nix flakes - nothing persisted
-nix run github:utensils/nxv -- search python
+# Run directly via Nix flakes against the public API - nothing persisted
+NXV_API_URL=https://nxv.urandom.io nix run github:utensils/nxv -- search python
 ```
 
 ### Install via Shell Script
 
 ```bash
-# One-liner install (downloads static binary)
+# One-liner install (downloads a pre-built binary; static musl on Linux)
 curl -fsSL https://raw.githubusercontent.com/utensils/nxv/main/install.sh | sh
 
-# Download the package index (downloads ~220MB)
+# Download the package index (downloads ~240MB)
 nxv sync
 
 # Search for a package
@@ -50,7 +50,7 @@ For each package version, nxv provides:
 
 nxv uses a pre-built SQLite index containing:
 
-- ~1.77 million version records across ~139,000 package attributes
+- ~1.88 million version records across ~145,000 unique package names
 - Package metadata (description, license, homepage)
 - Bloom filter for instant "not found" responses
 
