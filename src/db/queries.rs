@@ -2331,9 +2331,9 @@ mod tests {
         let (_dir, db) = create_test_db();
         let attrs = get_all_unique_attrs(db.connection()).unwrap();
         assert_eq!(attrs.len(), 3); // nodejs, python, python2
-        assert!(attrs.contains(&"python".to_string()));
-        assert!(attrs.contains(&"python2".to_string()));
-        assert!(attrs.contains(&"nodejs".to_string()));
+        assert!(attrs.iter().any(|i| i == "python"));
+        assert!(attrs.iter().any(|i| i == "python2"));
+        assert!(attrs.iter().any(|i| i == "nodejs"));
     }
 
     #[test]
@@ -2357,9 +2357,9 @@ mod tests {
 
         let attrs = get_all_unique_attrs(db.connection()).unwrap();
         assert_eq!(attrs.len(), 3);
-        assert!(attrs.contains(&"python".to_string()));
-        assert!(attrs.contains(&"python2".to_string()));
-        assert!(attrs.contains(&"nodejs".to_string()));
+        assert!(attrs.iter().any(|i| i == "python"));
+        assert!(attrs.iter().any(|i| i == "python2"));
+        assert!(attrs.iter().any(|i| i == "nodejs"));
     }
 
     #[test]
@@ -2401,8 +2401,8 @@ mod tests {
         // Test with prefix that matches multiple packages
         let results = complete_package_prefix(db.connection(), "python", 10).unwrap();
         assert_eq!(results.len(), 2); // python, python2
-        assert!(results.contains(&"python".to_string()));
-        assert!(results.contains(&"python2".to_string()));
+        assert!(results.iter().any(|i| i == "python"));
+        assert!(results.iter().any(|i| i == "python2"));
     }
 
     #[test]
