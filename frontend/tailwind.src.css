@@ -665,4 +665,11 @@
   .skip-link:focus {
     transform: translateY(0.5rem) translateX(0.5rem);
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .caret-blink,
+    .anim-in {
+      animation: none;
+    }
+  }
 }

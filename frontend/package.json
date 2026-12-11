@@ -2,7 +2,6 @@
   "name": "nxv-frontend",
   "private": true,
   "devDependencies": {
-    "@tailwindcss/cli": "^4.1.6",
-    "@tailwindcss/vite": "^4.1.6"
+    "@tailwindcss/cli": "^4.2.4"
   }
 }

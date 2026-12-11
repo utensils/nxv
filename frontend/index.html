@@ -121,14 +121,12 @@
         >
           <span>
             index ·
-            <span class="text-[var(--color-fog-2)]">2026-04-19</span>
-            · commit
-            <span class="text-[var(--color-fog-2)]">a7f2c91</span>
+            <span class="text-[var(--color-fog-2)]">—</span>
           </span>
           <span class="text-[var(--color-ink-5)]" aria-hidden="true">│</span>
           <span>
             nixpkgs ·
-            <span class="text-[var(--color-fog-2)]">2017-01 → 2026-04</span>
+            <span class="text-[var(--color-fog-2)]">—</span>
           </span>
           <span class="flex-1"></span>
           <span>
@@ -150,7 +148,7 @@
           </span>
           <span>
             index ·
-            <span class="text-[var(--color-fog-3)]">2026-04-19</span>
+            <span class="text-[var(--color-fog-3)]">—</span>
           </span>
         </div>
       </header>
@@ -162,7 +160,7 @@
             id="heroEyebrow"
             class="mono text-[12px] tracking-[0.22em] uppercase text-[var(--color-nix-400)] mb-5"
           >
-            // nix version index &nbsp;·&nbsp; v0.6.2
+            // nix version index
           </div>
           <h1
             class="mono text-[30px] md:text-[46px] leading-[1.04] tracking-[-0.045em] font-bold text-[var(--color-fog-0)] max-w-[760px]"
@@ -243,23 +241,23 @@
           <!-- Index metrics — populated by app.js at boot -->
           <div id="heroMetrics" class="mt-10 grid grid-cols-2 lg:grid-cols-5 gap-3.5">
             <div class="panel panel--rail metric">
-              <div class="metric-value mono tabular-nums">186,417</div>
+              <div class="metric-value mono tabular-nums">—</div>
               <div class="metric-label mono">packages</div>
             </div>
             <div class="panel panel--rail metric">
-              <div class="metric-value mono tabular-nums">4,209,881</div>
+              <div class="metric-value mono tabular-nums">—</div>
               <div class="metric-label mono">versions</div>
             </div>
             <div class="panel panel--rail metric">
-              <div class="metric-value mono tabular-nums">12,384,502</div>
+              <div class="metric-value mono tabular-nums">—</div>
               <div class="metric-label mono">records</div>
             </div>
             <div class="panel panel--rail metric">
-              <div class="metric-value mono tabular-nums">#a7f2c91</div>
+              <div class="metric-value mono tabular-nums">—</div>
               <div class="metric-label mono">latest</div>
             </div>
             <div class="panel panel--rail metric">
-              <div class="metric-value mono tabular-nums">9+ yrs</div>
+              <div class="metric-value mono tabular-nums">—</div>
               <div class="metric-label mono">of history</div>
             </div>
           </div>
@@ -288,7 +286,7 @@
           >
             <!-- Column header ("first seen" joins at lg where the 6-col template fits) -->
             <div
-              class="grid grid-cols-[minmax(180px,1.6fr)_100px_minmax(200px,2fr)_100px_150px] lg:grid-cols-[minmax(180px,1.6fr)_100px_minmax(200px,2fr)_100px_100px_150px] gap-4 px-5 py-2 mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-fog-4)]"
+              class="grid grid-cols-[minmax(180px,1.6fr)_100px_100px_150px] md:grid-cols-[minmax(180px,1.6fr)_100px_minmax(200px,2fr)_100px_150px] lg:grid-cols-[minmax(180px,1.6fr)_100px_minmax(200px,2fr)_100px_100px_150px] gap-4 px-5 py-2 mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-fog-4)]"
               style="border-bottom: 1px solid var(--border-strong)"
             >
               <span>package · attr</span>
@@ -525,6 +523,8 @@ nix run github:utensils/nxv \
     <!-- Toast -->
     <div
       id="toast"
+      role="status"
+      aria-live="polite"
       class="toast fixed bottom-6 right-6 z-[80] opacity-0 translate-y-4 transition mono text-[12px] px-4 py-[11px] rounded-[9px] pointer-events-none"
     >
       copied.
