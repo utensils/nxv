@@ -78,7 +78,7 @@ jobs:
 
   build-macos-arm64:
     name: Build macOS ARM64
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -112,20 +112,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@main
-
-      - name: Setup Cachix
-        uses: cachix/cachix-action@v16
+      # Nixpkgs 26.11 and Determinate Nix Installer dropped x86_64-darwin, so
+      # build the Intel macOS release binary directly with Cargo.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
-          name: nxv
-          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+          toolchain: stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-x86_64-release-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-x86_64-release-cargo-
 
       - name: Build binary
         run: |
-          nix build .#nxv
-          cp result/bin/nxv nxv-x86_64-apple-darwin
+          NXV_GIT_REV="$(git rev-parse --short=7 HEAD)" cargo build --release --locked
+          cp target/release/nxv nxv-x86_64-apple-darwin
           chmod +x nxv-x86_64-apple-darwin
+
+      - name: Verify binary architecture
+        run: file nxv-x86_64-apple-darwin
 
       - name: Test binary
         run: ./nxv-x86_64-apple-darwin --version
