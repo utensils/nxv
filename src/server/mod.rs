@@ -1799,4 +1799,40 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["data"][0]["version"], "2.0.0");
     }
+
+    #[tokio::test]
+    async fn test_search_description_supports_license_sort_reverse() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("index.db");
+        let db = Database::open(&db_path).unwrap();
+        for (attr, ver, license) in [
+            ("alpha", "1.0.0", "MIT"),
+            ("beta", "2.0.0", "MIT"),
+            ("gamma", "3.0.0", "GPL-3.0"),
+        ] {
+            db.connection()
+                .execute(
+                    "INSERT INTO package_versions
+                     (name, version, first_commit_hash, first_commit_date, last_commit_hash, last_commit_date, attribute_path, description, license)
+                     VALUES (?1, ?2, 'a111111111111111111111111111111111111111', 1700000000, 'a111111111111111111111111111111111111111', 1700000000, ?1, 'blazing fast parser', ?3)",
+                    rusqlite::params![attr, ver, license],
+                )
+                .unwrap();
+        }
+        drop(db);
+
+        let state = Arc::new(AppState::new(db_path));
+        let app = build_router(state, None, None);
+
+        let (status, json) = get_json(
+            &app,
+            "/api/v1/search/description?q=parser&license=MIT&sort=version&reverse=true",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = json["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["attribute_path"], "beta");
+        assert_eq!(rows[1]["attribute_path"], "alpha");
+    }
 }

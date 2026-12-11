@@ -158,28 +158,29 @@ impl ApiClient {
             if opts.all_depths {
                 url.push_str("&all_depths=true");
             }
-            if let Some(ref license) = opts.license {
-                url.push_str(&format!("&license={}", urlencoding::encode(license)));
-            }
-
-            // Omit the new default so a current client can still query an older
-            // server that does not know the `relevance` enum value. Current servers
-            // default an omitted sort to relevance; older ones retain date order.
-            let sort_str = match opts.sort {
-                SortOrder::Relevance => None,
-                SortOrder::Date => Some("date"),
-                SortOrder::Version => Some("version"),
-                SortOrder::Name => Some("name"),
-            };
-            if let Some(sort_str) = sort_str {
-                url.push_str(&format!("&sort={}", sort_str));
-            }
-
-            if opts.reverse {
-                url.push_str("&reverse=true");
-            }
             url
         };
+
+        if let Some(ref license) = opts.license {
+            url.push_str(&format!("&license={}", urlencoding::encode(license)));
+        }
+
+        // Omit the new default so a current client can still query an older
+        // server that does not know the `relevance` enum value. Current servers
+        // default an omitted sort to relevance; older ones retain date order.
+        let sort_str = match opts.sort {
+            SortOrder::Relevance => None,
+            SortOrder::Date => Some("date"),
+            SortOrder::Version => Some("version"),
+            SortOrder::Name => Some("name"),
+        };
+        if let Some(sort_str) = sort_str {
+            url.push_str(&format!("&sort={}", sort_str));
+        }
+
+        if opts.reverse {
+            url.push_str("&reverse=true");
+        }
 
         if opts.limit > 0 {
             url.push_str(&format!("&limit={}", opts.limit));
@@ -747,6 +748,9 @@ mod tests {
                 .mock("GET", "/api/v1/search/description")
                 .match_query(mockito::Matcher::AllOf(vec![
                     mockito::Matcher::UrlEncoded("q".into(), "fast parser".into()),
+                    mockito::Matcher::UrlEncoded("license".into(), "MIT".into()),
+                    mockito::Matcher::UrlEncoded("sort".into(), "version".into()),
+                    mockito::Matcher::UrlEncoded("reverse".into(), "true".into()),
                     mockito::Matcher::UrlEncoded("limit".into(), "10".into()),
                 ]))
                 .with_status(200)
@@ -760,6 +764,9 @@ mod tests {
             let opts = SearchOptions {
                 query: "fast parser".to_string(),
                 desc: true,
+                license: Some("MIT".to_string()),
+                sort: SortOrder::Version,
+                reverse: true,
                 limit: 10,
                 ..Default::default()
             };

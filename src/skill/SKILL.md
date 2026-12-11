@@ -317,7 +317,7 @@ All paths are under `/api/v1`. Wrapped responses always look like `{ "data": ...
 | Method | Path                                                | Purpose                              |
 | ------ | --------------------------------------------------- | ------------------------------------ |
 | `GET`  | `/search?q=<name>&limit=&offset=&sort=&exact=&all_depths=` | Search packages                 |
-| `GET`  | `/search/description?q=<text>&limit=&offset=`       | Full-text search descriptions (FTS5) |
+| `GET`  | `/search/description?q=<text>&license=&sort=&reverse=&limit=&offset=` | Full-text search descriptions (FTS5) |
 | `GET`  | `/packages/{attr}`                                  | All version records for a package    |
 | `GET`  | `/packages/{attr}/history`                          | Version timeline (first/last seen)   |
 | `GET`  | `/packages/{attr}/versions/{version}`               | Latest record for one version        |

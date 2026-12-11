@@ -231,6 +231,9 @@ get,
 path = "/api/v1/search/description",
 params(
 ("q" = String, Query, description = "Search query for descriptions"),
+("license" = Option<String>, Query, description = "Filter by license"),
+("sort" = Option<SortOrder>, Query, description = "Sort order: relevance, date, version, or name"),
+("reverse" = Option<bool>, Query, description = "Reverse sort order"),
 ("limit" = Option<usize>, Query, description = "Maximum results (default: 50, max: 100)"),
 ("offset" = Option<usize>, Query, description = "Results to skip"),
 ),
@@ -248,7 +251,6 @@ pub async fn search_description(
     State(state): State<Arc<AppState>>,
     Query(params): Query<DescriptionSearchParams>,
 ) -> Result<Json<ApiResponse<Vec<PackageVersion>>>, ApiError> {
-    let query = params.q.clone();
     // Cap limit to prevent memory exhaustion from malicious requests; 0 maps to MAX_LIMIT.
     let limit = if params.limit == 0 {
         types::MAX_LIMIT
@@ -257,22 +259,38 @@ pub async fn search_description(
     };
     let offset = params.offset;
 
-    let results = run_db_operation(&state, move |db| {
+    let opts = SearchOptions {
+        query: params.q,
+        version: None,
+        exact: false,
+        all_depths: false,
+        desc: true,
+        license: params.license,
+        sort: params.sort,
+        reverse: params.reverse,
+        full: false,
+        limit,
+        offset,
+    };
+
+    let result = run_db_operation(&state, move |db| {
         let _span = tracing::info_span!("db_fts_search").entered();
-        queries::search_by_description(db.connection(), &query)
+        search::execute_search(db.connection(), &opts)
     })
     .await?;
 
-    let total = results.len();
-    tracing::debug!(total, "Description search completed");
-
-    // Apply pagination
-    let data: Vec<_> = results.into_iter().skip(offset).take(limit).collect();
-
-    let has_more = total > offset.saturating_add(data.len());
+    tracing::debug!(
+        total = result.total,
+        returned = result.data.len(),
+        "Description search completed"
+    );
 
     Ok(Json(ApiResponse::with_pagination(
-        data, total, limit, offset, has_more,
+        result.data,
+        result.total,
+        limit,
+        offset,
+        result.has_more,
     )))
 }
 
