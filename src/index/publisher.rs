@@ -114,9 +114,30 @@ pub fn generate_keypair<P: AsRef<Path>, Q: AsRef<Path>>(
         &format!("untrusted comment: {} - public key:", comment),
     );
 
-    // Write key files atomically (use create_new to avoid TOCTOU race)
-    write_key_file(secret_key_path, &sk_with_comment, force, "secret key")?;
-    write_key_file(public_key_path, &pk_with_comment, force, "public key")?;
+    // If not forcing overwrite, check public_key_path up front so we don't leave
+    // an orphaned secret key behind if the public key already exists.
+    if !force && public_key_path.exists() {
+        return Err(NxvError::Signing(format!(
+            "public key '{}' already exists. Use --force to overwrite.",
+            public_key_path.display()
+        )));
+    }
+
+    // Write key files atomically (use create_new to avoid TOCTOU race).
+    // Secret key gets 0600 permissions on Unix; remove it if writing the public key fails.
+    write_key_file(secret_key_path, &sk_with_comment, force, "secret key", true)?;
+    if let Err(err) = write_key_file(
+        public_key_path,
+        &pk_with_comment,
+        force,
+        "public key",
+        false,
+    ) {
+        if !force {
+            let _ = fs::remove_file(secret_key_path);
+        }
+        return Err(err);
+    }
 
     // Extract the base64 public key for embedding
     let pk_base64 = pk_with_comment.lines().nth(1).unwrap_or("").to_string();
@@ -125,49 +146,69 @@ pub fn generate_keypair<P: AsRef<Path>, Q: AsRef<Path>>(
 }
 
 /// Write a key file, optionally refusing to overwrite existing files.
-fn write_key_file(path: &Path, content: &str, force: bool, key_type: &str) -> Result<()> {
+/// When `restrict_permissions` is true, creates/sets the file to mode `0600` on Unix.
+fn write_key_file(
+    path: &Path,
+    content: &str,
+    force: bool,
+    key_type: &str,
+    restrict_permissions: bool,
+) -> Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.write(true);
     if force {
-        // Overwrite any existing file
-        fs::write(path, content).map_err(|e| {
-            NxvError::Signing(format!(
-                "failed to write {} '{}': {}",
-                key_type,
-                path.display(),
-                e
-            ))
-        })
+        opts.create(true).truncate(true);
     } else {
-        // Use create_new to atomically check existence and create
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    NxvError::Signing(format!(
-                        "{} '{}' already exists. Use --force to overwrite.",
-                        key_type,
-                        path.display()
-                    ))
-                } else {
-                    NxvError::Signing(format!(
-                        "failed to create {} '{}': {}",
-                        key_type,
-                        path.display(),
-                        e
-                    ))
-                }
-            })?;
+        opts.create_new(true);
+    }
+    #[cfg(unix)]
+    if restrict_permissions {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
 
-        file.write_all(content.as_bytes()).map_err(|e| {
+    let mut file = opts.open(path).map_err(|e| {
+        if !force && e.kind() == std::io::ErrorKind::AlreadyExists {
             NxvError::Signing(format!(
-                "failed to write {} '{}': {}",
+                "{} '{}' already exists. Use --force to overwrite.",
+                key_type,
+                path.display()
+            ))
+        } else {
+            NxvError::Signing(format!(
+                "failed to create {} '{}': {}",
                 key_type,
                 path.display(),
                 e
             ))
-        })
+        }
+    })?;
+
+    // Enforce 0600 even when overwriting a pre-existing file under --force.
+    #[cfg(unix)]
+    if restrict_permissions {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| {
+                NxvError::Signing(format!(
+                    "failed to set permissions on {} '{}': {}",
+                    key_type,
+                    path.display(),
+                    e
+                ))
+            })?;
     }
+
+    file.write_all(content.as_bytes()).map_err(|e| {
+        NxvError::Signing(format!(
+            "failed to write {} '{}': {}",
+            key_type,
+            path.display(),
+            e
+        ))
+    })?;
+
+    Ok(())
 }
 
 /// Resolve a secret key from either a file path or raw key content.
@@ -463,6 +504,17 @@ pub fn generate_full_index<P: AsRef<Path>, Q: AsRef<Path>>(
         )));
     }
 
+    // FTS5 readiness gate: an interrupted bulk index run leaves FTS triggers
+    // dropped and the virtual table stale/empty; repair before publishing.
+    if db.fts_triggers_missing()? {
+        if show_progress {
+            eprintln!(
+                "  FTS5 triggers missing; rebuilding full-text search index before publish..."
+            );
+        }
+        db.rebuild_fts()?;
+    }
+
     // Set the indexed date to now (publish time) so it matches the manifest
     db.set_meta("last_indexed_date", &Utc::now().to_rfc3339())?;
     // Write min_schema_version to database for direct-download validation
@@ -472,9 +524,20 @@ pub fn generate_full_index<P: AsRef<Path>, Q: AsRef<Path>>(
     // Cache aggregate package stats so read-only stats calls do not rescan the
     // full v4 table on every CLI/API request.
     db.refresh_stats_cache()?;
-    // Flush WAL to ensure meta updates are in the main DB file before compression
+    // Flush WAL and export a clean, compacted DELETE-mode snapshot via VACUUM INTO
+    // so published databases can be opened read-only even inside read-only
+    // directories (without requiring -shm/-wal creation).
     db.checkpoint()?;
-    let input_size = fs::metadata(db_path)?.len();
+    let staging_dir = tempfile::tempdir_in(output_dir)?;
+    let snapshot_path = staging_dir.path().join("index-snapshot.db");
+    let snapshot_sql_path = snapshot_path
+        .to_str()
+        .ok_or_else(|| NxvError::Config("non-UTF-8 staging path".to_string()))?;
+    db.connection()
+        .execute("VACUUM INTO ?", [snapshot_sql_path])?;
+    drop(db);
+
+    let input_size = fs::metadata(&snapshot_path)?.len();
 
     if show_progress {
         eprintln!(
@@ -484,8 +547,14 @@ pub fn generate_full_index<P: AsRef<Path>, Q: AsRef<Path>>(
         );
     }
 
-    // Compress the database with progress
-    compress_zstd_with_progress(db_path, &compressed_path, COMPRESSION_LEVEL, show_progress)?;
+    // Compress the clean DELETE-mode snapshot with progress
+    compress_zstd_with_progress(
+        &snapshot_path,
+        &compressed_path,
+        COMPRESSION_LEVEL,
+        show_progress,
+    )?;
+    drop(staging_dir);
 
     // Calculate hash of compressed file
     if show_progress {
@@ -495,7 +564,11 @@ pub fn generate_full_index<P: AsRef<Path>, Q: AsRef<Path>>(
     let size = fs::metadata(&compressed_path)?.len();
 
     if show_progress {
-        let ratio = (size as f64 / input_size as f64) * 100.0;
+        let ratio = if input_size > 0 {
+            (size as f64 / input_size as f64) * 100.0
+        } else {
+            0.0
+        };
         eprintln!(
             "  Compressed: {} → {} ({:.1}% of original)",
             format_bytes(input_size),
@@ -591,7 +664,9 @@ pub fn generate_bloom_filter<P: AsRef<Path>, Q: AsRef<Path>>(
 
     for (i, attr) in attrs.iter().enumerate() {
         filter.insert(attr);
-        if let Some(ref pb) = pb {
+        if let Some(ref pb) = pb
+            && (i & 1023 == 1023 || i + 1 == count)
+        {
             pb.set_position(i as u64 + 1);
         }
     }
@@ -1286,5 +1361,66 @@ mod tests {
         let path_with_space = format!("  {}  ", sk_path.to_str().unwrap());
         let key_content = resolve_secret_key(&path_with_space).unwrap();
         assert!(key_content.contains("untrusted comment:"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_generate_keypair_sets_secret_key_0600_and_avoids_orphan() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let sk_path = dir.path().join("nxv.key");
+        let pk_path = dir.path().join("nxv.pub");
+
+        // Pre-existing public key without --force must fail without creating an orphaned secret key.
+        fs::write(&pk_path, "existing pub").unwrap();
+        assert!(generate_keypair(&sk_path, &pk_path, "test", false).is_err());
+        assert!(!sk_path.exists());
+
+        // With --force, secret key must be restricted to 0600.
+        generate_keypair(&sk_path, &pk_path, "test", true).unwrap();
+        let mode = fs::metadata(&sk_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_published_index_is_readable_in_readonly_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("source.db");
+        let db = Database::open(&db_path).unwrap();
+        db.set_meta("last_indexed_commit", "a".repeat(40).as_str())
+            .unwrap();
+        drop(db);
+
+        let out_dir = dir.path().join("out");
+        generate_full_index(
+            &db_path,
+            &out_dir,
+            Some("https://example.com"),
+            None,
+            false,
+            Some(4),
+        )
+        .unwrap();
+
+        let ro_dir = dir.path().join("ro");
+        fs::create_dir_all(&ro_dir).unwrap();
+        let extracted = ro_dir.join("index.db");
+        crate::remote::download::decompress_zstd(out_dir.join(INDEX_DB_NAME), &extracted, false)
+            .unwrap();
+
+        // Lock down the directory so SQLite cannot create -shm/-wal files.
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let open_err = Database::open_readonly(&extracted).err();
+        // Restore writable perms before asserting so TempDir cleanup always succeeds.
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            open_err.is_none(),
+            "published index should open read-only in a 0555 directory: {open_err:?}"
+        );
     }
 }

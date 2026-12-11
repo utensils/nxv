@@ -33,8 +33,13 @@ const NIX_ENV_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// Run a command with a hard timeout, streaming stdout/stderr to temp files
 /// (a pipe would deadlock the child once its buffer fills — nix-env output
-/// reaches tens of MB). Kills the child on expiry.
-fn run_with_timeout(cmd: &mut Command, timeout: Duration, label: &str) -> Result<Vec<u8>> {
+/// reaches tens of MB). Kills the child on expiry and returns the stdout temp
+/// file so callers can stream directly without materializing 150-300 MB in RAM.
+fn run_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<tempfile::NamedTempFile> {
     let stdout_file = tempfile::NamedTempFile::new()?;
     let stderr_file = tempfile::NamedTempFile::new()?;
 
@@ -62,13 +67,15 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration, label: &str) -> Result
 
     if !status.success() {
         let stderr = std::fs::read_to_string(stderr_file.path()).unwrap_or_default();
+        let mut tail: Vec<&str> = stderr.lines().rev().take(5).collect();
+        tail.reverse();
         return Err(NxvError::NixEval(format!(
             "{label} failed: {}",
-            stderr.lines().rev().take(5).collect::<Vec<_>>().join(" | ")
+            tail.join(" | ")
         )));
     }
 
-    Ok(std::fs::read(stdout_file.path())?)
+    Ok(stdout_file)
 }
 
 /// Download `<prefix><release>/nixexprs.tar.xz` into `dir` and return the
@@ -129,7 +136,7 @@ fn find_single_root_dir(dir: &Path) -> Result<PathBuf> {
 pub fn eval_tree(tree: &Path) -> Result<Vec<SnapshotEntry>> {
     // Distinguish "nix-env missing" up front: the coordinator hard-fails
     // the run on that message instead of failing every release.
-    let stdout = run_with_timeout(
+    let stdout_file = run_with_timeout(
         Command::new("nix-env")
             .arg("-f")
             .arg(tree)
@@ -155,7 +162,8 @@ pub fn eval_tree(tree: &Path) -> Result<Vec<SnapshotEntry>> {
         other => other,
     })?;
 
-    parse_nix_env_json(&stdout[..])
+    let reader = std::io::BufReader::new(std::fs::File::open(stdout_file.path())?);
+    parse_nix_env_json(reader)
 }
 
 /// Ingest one nix-env-era release: download, extract, evaluate, parse.
@@ -212,7 +220,7 @@ pub fn resolve_master_head(s3: &S3Client) -> Result<HeadCommit> {
         )));
     }
     let api: ApiCommit = resp.json().map_err(NxvError::Network)?;
-    if api.sha.len() != 40 {
+    if api.sha.len() != 40 || !api.sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(NxvError::NetworkMessage(format!(
             "GitHub API returned invalid sha {:?}",
             api.sha

@@ -4,7 +4,7 @@ use crate::db::Database;
 use crate::error::Result;
 use bloomfilter::Bloom;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::Path;
 
 /// Bloom filter wrapper for package name lookups.
@@ -37,13 +37,18 @@ impl PackageBloomFilter {
         self.filter.check(name)
     }
 
-    /// Save the bloom filter to a file.
+    /// Save the bloom filter to a file atomically via a temporary file + rename.
     pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<()> {
-        let file = File::create(path)?;
-        let mut writer = BufWriter::new(file);
+        let path = path.as_ref();
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
         let bytes = self.filter.to_bytes();
-        writer.write_all(&bytes)?;
-        writer.flush()?;
+        tmp.write_all(&bytes)?;
+        tmp.flush()?;
+        tmp.persist(path).map_err(|e| e.error)?;
         Ok(())
     }
 

@@ -88,7 +88,7 @@ pub fn download_file<P: AsRef<Path>>(
         .build()?;
 
     // Check if we can resume a partial download
-    let resume_offset = if temp_path.exists() {
+    let mut resume_offset = if temp_path.exists() {
         match std::fs::metadata(&temp_path) {
             Ok(meta) => meta.len(),
             Err(_) => 0,
@@ -98,13 +98,21 @@ pub fn download_file<P: AsRef<Path>>(
     };
 
     // Retry loop with exponential backoff, with Range header for resume
-    let response = retry_with_backoff(MAX_RETRIES, show_progress, || {
+    let mut response = retry_with_backoff(MAX_RETRIES, show_progress, || {
         let mut request = client.get(url);
         if resume_offset > 0 {
             request = request.header("Range", format!("bytes={}-", resume_offset));
         }
         request.send()
     })?;
+
+    // If a stale .tmp file is >= the remote resource size, the server replies
+    // 416 Range Not Satisfiable. Discard the stale partial file and start fresh.
+    if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resume_offset > 0 {
+        let _ = std::fs::remove_file(&temp_path);
+        resume_offset = 0;
+        response = retry_with_backoff(MAX_RETRIES, show_progress, || client.get(url).send())?;
+    }
 
     // Check if the server supports resuming
     let status = response.status();
@@ -201,21 +209,47 @@ pub fn download_file<P: AsRef<Path>>(
         });
     }
 
-    // If URL ends with .zst, decompress
-    if url.ends_with(".zst") {
-        // Decompress to a temporary file first, then atomic rename.
-        // This ensures running servers with open handles to the old file
-        // continue reading the old inode while new connections get the new file.
-        let temp_dest = dest.with_extension("db.tmp");
-        decompress_zstd(&temp_path, &temp_dest, show_progress)?;
-        std::fs::rename(&temp_dest, dest)?; // atomic on Unix
+    // If URL path ends with .zst (ignoring any query string / fragment), decompress
+    let is_zst = reqwest::Url::parse(url)
+        .map(|u| u.path().ends_with(".zst"))
+        .unwrap_or_else(|_| url.ends_with(".zst"));
+    if is_zst {
+        // Decompress to a unique temporary file in the destination directory first,
+        // then atomically rename into place. This ensures running servers with open
+        // handles to the old file continue reading the old inode while new connections
+        // get the new file.
+        let parent = dest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let temp_dest = tempfile::NamedTempFile::new_in(parent)?;
+        let temp_dest_path = temp_dest.into_temp_path();
+        decompress_zstd(&temp_path, &temp_dest_path, show_progress)?;
+        temp_dest_path.persist(dest).map_err(|e| e.error)?;
         let _ = std::fs::remove_file(&temp_path);
     } else {
         // Move temp file to destination (already atomic)
         std::fs::rename(&temp_path, dest)?;
     }
 
+    // Remove any stale SQLite WAL/SHM sidecar files left over from an earlier
+    // WAL-mode database so SQLite cannot pair them with the newly replaced DB.
+    if dest.extension().and_then(|e| e.to_str()) == Some("db") {
+        remove_sqlite_sidecars(dest);
+    }
+
     Ok(())
+}
+
+/// Best-effort removal of SQLite `-wal` and `-shm` sidecar files for `db_path`.
+fn remove_sqlite_sidecars(db_path: &Path) {
+    let mut wal = db_path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let _ = std::fs::remove_file(wal);
+
+    let mut shm = db_path.as_os_str().to_os_string();
+    shm.push("-shm");
+    let _ = std::fs::remove_file(shm);
 }
 
 /// Decompress a zstd-compressed file.
@@ -280,11 +314,11 @@ pub fn compress_zstd<P: AsRef<Path>, Q: AsRef<Path>>(src: P, dest: Q, level: i32
     let src = src.as_ref();
     let dest = dest.as_ref();
 
-    let input = BufReader::new(File::open(src)?);
+    let mut input = BufReader::new(File::open(src)?);
     let output = BufWriter::new(File::create(dest)?);
 
     let mut encoder = zstd::Encoder::new(output, level)?;
-    std::io::copy(&mut BufReader::new(input), &mut encoder)?;
+    std::io::copy(&mut input, &mut encoder)?;
     encoder.finish()?;
 
     Ok(())
@@ -544,5 +578,42 @@ mod proptests {
             let hash2 = file_sha256(&path2).unwrap();
             prop_assert_eq!(hash1, hash2);
         }
+    }
+
+    #[test]
+    fn test_download_recovers_from_http_416_and_handles_zst_query_string() {
+        let dir = tempdir().unwrap();
+        let raw_path = dir.path().join("raw.bin");
+        let zst_path = dir.path().join("payload.db.zst");
+        let payload = b"hello world compressed payload";
+        std::fs::write(&raw_path, payload).unwrap();
+        compress_zstd(&raw_path, &zst_path, 3).unwrap();
+        let zst_bytes = std::fs::read(&zst_path).unwrap();
+        let expected_sha = file_sha256(&zst_path).unwrap();
+
+        let mut server = mockito::Server::new();
+        let range_416 = server
+            .mock("GET", "/index.db.zst")
+            .match_query(mockito::Matcher::UrlEncoded("token".into(), "abc".into()))
+            .match_header("range", mockito::Matcher::Any)
+            .with_status(416)
+            .create();
+        let full_200 = server
+            .mock("GET", "/index.db.zst")
+            .match_query(mockito::Matcher::UrlEncoded("token".into(), "abc".into()))
+            .with_status(200)
+            .with_body(zst_bytes)
+            .create();
+
+        let dest = dir.path().join("index.db");
+        // Seed a stale oversized .tmp file to trigger HTTP 416.
+        std::fs::write(dest.with_extension("tmp"), vec![0u8; 4096]).unwrap();
+
+        let url = format!("{}/index.db.zst?token=abc", server.url());
+        download_file(&url, &dest, &expected_sha, false).unwrap();
+
+        range_416.assert();
+        full_200.assert();
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
     }
 }

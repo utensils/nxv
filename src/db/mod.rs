@@ -120,6 +120,14 @@ impl Database {
         // This is critical for preventing thread pool exhaustion under load.
         conn.busy_timeout(Duration::from_secs(DEFAULT_BUSY_TIMEOUT_SECS))?;
 
+        // Best-effort read-only performance tuning (64 MiB page cache, in-memory temp
+        // tables, 256 MiB mmap). Ignore pragma errors on restricted filesystems.
+        let _ = conn.execute_batch(
+            "PRAGMA temp_store = MEMORY; \
+             PRAGMA cache_size = -64000; \
+             PRAGMA mmap_size = 268435456;",
+        );
+
         let db = Self { conn };
 
         // Validate schema version compatibility
@@ -777,6 +785,7 @@ impl Database {
         // drop it on any exit path (early return, error, panic). The index
         // is gone before the write transaction starts.
         let mut plans: Vec<Plan> = Vec::new();
+        let mut groups_total: u64 = 0;
         {
             struct IndexGuard<'a> {
                 conn: &'a Connection,
@@ -818,9 +827,12 @@ impl Database {
                 let key = (ap, ver);
 
                 if current_key.as_ref() != Some(&key) {
-                    if let Some(plan) = current.take() {
+                    if let Some(plan) = current.take()
+                        && !plan.loser_ids.is_empty()
+                    {
                         plans.push(plan);
                     }
+                    groups_total += 1;
                     current = Some(Plan {
                         survivor_id: id,
                         canon_first_hash: fch,
@@ -846,14 +858,14 @@ impl Database {
                     }
                 }
             }
-            if let Some(plan) = current.take() {
+            if let Some(plan) = current.take()
+                && !plan.loser_ids.is_empty()
+            {
                 plans.push(plan);
             }
         }
 
-        let groups_total = plans.len() as u64;
-        let groups_with_duplicates =
-            plans.iter().filter(|p| !p.loser_ids.is_empty()).count() as u64;
+        let groups_with_duplicates = plans.len() as u64;
 
         if dry_run {
             let projected_deletes: u64 = plans.iter().map(|p| p.loser_ids.len() as u64).sum();
@@ -883,9 +895,6 @@ impl Database {
             let mut delete_stmt = tx.prepare_cached("DELETE FROM package_versions WHERE id = ?")?;
 
             for plan in &plans {
-                if plan.loser_ids.is_empty() {
-                    continue;
-                }
                 rows_updated += update_stmt.execute(rusqlite::params![
                     plan.canon_first_hash,
                     plan.canon_first_date,
@@ -897,6 +906,9 @@ impl Database {
                     rows_deleted += delete_stmt.execute([loser_id])? as u64;
                 }
             }
+        }
+        if rows_deleted > 0 || rows_updated > 0 {
+            Self::invalidate_derived_caches_tx(&tx)?;
         }
         tx.commit()?;
 

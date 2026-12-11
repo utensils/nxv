@@ -371,13 +371,22 @@ impl RunReport {
         }
 
         let conn = db.connection();
-        self.total_attrs = conn
-            .query_row(
+        // Prefer the already-materialized `package_attrs` table (refreshed right
+        // before finalize) to avoid a full DISTINCT scan over `package_versions`.
+        let attrs_count = conn
+            .query_row("SELECT COUNT(*) FROM package_attrs", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .ok()
+            .filter(|&n| n > 0);
+        self.total_attrs = attrs_count.or_else(|| {
+            conn.query_row(
                 "SELECT COUNT(DISTINCT attribute_path) FROM package_versions",
                 [],
                 |row| row.get(0),
             )
-            .ok();
+            .ok()
+        });
         self.total_rows = conn
             .query_row("SELECT COUNT(*) FROM package_versions", [], |row| {
                 row.get(0)

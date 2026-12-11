@@ -25,6 +25,8 @@ pub struct TableOptions {
     pub show_platforms: bool,
     /// Use ASCII borders instead of Unicode.
     pub ascii: bool,
+    /// Disable ANSI color codes.
+    pub no_color: bool,
 }
 
 /// Format and print search results.

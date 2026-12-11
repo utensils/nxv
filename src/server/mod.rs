@@ -35,9 +35,9 @@ pub mod metrics;
 pub mod openapi;
 pub mod types;
 
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::{
     Router,
@@ -186,13 +186,55 @@ pub fn init_tracing() {
     }
 }
 
+/// Cached OpenAPI document so `/openapi.json` doesn't rebuild it on every request.
+static OPENAPI_DOC: LazyLock<utoipa::openapi::OpenApi> = LazyLock::new(openapi::ApiDoc::openapi);
+
+/// File identity used to detect atomic database replacements (e.g. `nxv sync`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DbFileIdentity {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl DbFileIdentity {
+    fn from_path(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        };
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            dev,
+            #[cfg(unix)]
+            ino,
+        })
+    }
+}
+
+/// Bounded pool of warm read-only SQLite connections tied to a specific on-disk DB identity.
+#[derive(Default)]
+struct DbPool {
+    identity: Option<DbFileIdentity>,
+    connections: Vec<Database>,
+}
+
 /// Shared application state.
 pub struct AppState {
     /// Path to the database file.
     pub db_path: PathBuf,
     /// Semaphore to limit concurrent database operations.
     /// This prevents file descriptor exhaustion and spawn_blocking pool saturation.
-    pub db_semaphore: Semaphore,
+    pub db_semaphore: Arc<Semaphore>,
+    /// Bounded pool of warm read-only connections (automatically invalidated when `db_path` changes).
+    db_pool: Arc<Mutex<DbPool>>,
     /// Maximum number of concurrent database connections (for metrics).
     pub max_db_connections: usize,
     /// Timeout for database operations.
@@ -207,8 +249,8 @@ impl AppState {
     /// Construct application state with database path and concurrency limits.
     ///
     /// Reads configuration from environment variables:
-    /// - `NXV_MAX_DB_CONNECTIONS`: Maximum concurrent DB operations (default: 32)
-    /// - `NXV_DB_TIMEOUT_SECS`: Timeout for DB operations in seconds (default: 30)
+    /// - `NXV_MAX_DB_CONNECTIONS`: Maximum concurrent DB operations (default: 32, minimum: 1)
+    /// - `NXV_DB_TIMEOUT_SECS`: Timeout for DB operations in seconds (default: 30, minimum: 1)
     ///
     /// # Examples
     ///
@@ -220,17 +262,20 @@ impl AppState {
     pub fn new(db_path: PathBuf) -> Self {
         let max_connections = std::env::var("NXV_MAX_DB_CONNECTIONS")
             .ok()
-            .and_then(|v| v.parse().ok())
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0)
             .unwrap_or(DEFAULT_MAX_DB_CONNECTIONS);
 
         let timeout_secs = std::env::var("NXV_DB_TIMEOUT_SECS")
             .ok()
-            .and_then(|v| v.parse().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&n| n > 0)
             .unwrap_or(DEFAULT_DB_TIMEOUT_SECS);
 
         Self {
             db_path,
-            db_semaphore: Semaphore::new(max_connections),
+            db_semaphore: Arc::new(Semaphore::new(max_connections)),
+            db_pool: Arc::new(Mutex::new(DbPool::default())),
             max_db_connections: max_connections,
             db_timeout: Duration::from_secs(timeout_secs),
             rate_limit_config: None,
@@ -243,18 +288,66 @@ impl AppState {
     /// # Arguments
     ///
     /// * `db_path` - Path to the database file
-    /// * `max_connections` - Maximum concurrent database operations
-    /// * `timeout` - Timeout for database operations
+    /// * `max_connections` - Maximum concurrent database operations (clamped to >= 1)
+    /// * `timeout` - Timeout for database operations (clamped to >= 1ms)
     #[allow(dead_code)]
     pub fn with_config(db_path: PathBuf, max_connections: usize, timeout: Duration) -> Self {
+        let max_connections = max_connections.max(1);
+        let timeout = if timeout.is_zero() {
+            Duration::from_millis(1)
+        } else {
+            timeout
+        };
         Self {
             db_path,
-            db_semaphore: Semaphore::new(max_connections),
+            db_semaphore: Arc::new(Semaphore::new(max_connections)),
+            db_pool: Arc::new(Mutex::new(DbPool::default())),
             max_db_connections: max_connections,
             db_timeout: timeout,
             rate_limit_config: None,
             metrics: metrics::MetricsStore::new(),
         }
+    }
+
+    /// Execute a closure against a pooled read-only `Database` connection.
+    ///
+    /// Checks on-disk file identity (`dev`/`ino`/`len`/`mtime`) before reusing a
+    /// cached connection so atomic `nxv sync` replacements are picked up immediately.
+    fn with_pooled_db<T>(
+        db_path: &Path,
+        db_pool: &Mutex<DbPool>,
+        max_connections: usize,
+        op: impl FnOnce(&Database) -> Result<T>,
+    ) -> Result<T> {
+        let current_id = DbFileIdentity::from_path(db_path);
+        let pooled = current_id.and_then(|id| {
+            let mut pool = db_pool.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.identity == Some(id) {
+                pool.connections.pop()
+            } else {
+                pool.connections.clear();
+                pool.identity = Some(id);
+                None
+            }
+        });
+
+        let db = match pooled {
+            Some(db) => db,
+            None => Database::open_readonly(db_path)?,
+        };
+
+        let result = op(&db);
+
+        if result.is_ok()
+            && let Some(id) = current_id
+        {
+            let mut pool = db_pool.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.identity == Some(id) && pool.connections.len() < max_connections {
+                pool.connections.push(db);
+            }
+        }
+
+        result
     }
 
     /// Returns a read-only database connection opened from this state's path.
@@ -341,11 +434,10 @@ pub(crate) fn build_router(
     rate_limit: Option<RateLimitConfig>,
 ) -> Router {
     // Cache header values
-    let cache_1h = HeaderValue::from_static("public, max-age=3600"); // 1 hour
     let cache_24h = HeaderValue::from_static("public, max-age=86400"); // 24 hours
     let no_cache = HeaderValue::from_static("no-cache, no-store, must-revalidate");
 
-    // Cacheable API routes (1 hour) - package data changes infrequently
+    // Cacheable API routes (1 hour on 2xx only; never cache 4xx/5xx errors)
     let cacheable_api_routes = Router::new()
         .route("/search", get(handlers::search_packages))
         .route("/search/description", get(handlers::search_description))
@@ -367,10 +459,7 @@ pub(crate) fn build_router(
             get(handlers::get_last_occurrence),
         )
         .route("/stats", get(handlers::get_stats))
-        .layer(SetResponseHeaderLayer::if_not_present(
-            header::CACHE_CONTROL,
-            cache_1h,
-        ));
+        .layer(axum::middleware::from_fn(apply_api_cache_control));
 
     // Health check and metrics - never cache (for load balancer checks and monitoring)
     let health_route = Router::new()
@@ -455,7 +544,7 @@ pub(crate) fn build_router(
                     match BUNDLED_FONTS.iter().find(|(n, _)| **n == name) {
                         Some((_, bytes)) => (
                             [(header::CONTENT_TYPE, font_content_type(&name))],
-                            frontend_asset_bytes(&name, bytes),
+                            frontend_asset_bytes(&format!("fonts/{name}"), bytes),
                         )
                             .into_response(),
                         None => {
@@ -465,10 +554,10 @@ pub(crate) fn build_router(
                 },
             ),
         )
-        .merge(Scalar::with_url("/docs", openapi::ApiDoc::openapi()))
+        .merge(Scalar::with_url("/docs", OPENAPI_DOC.clone()))
         .route(
             "/openapi.json",
-            get(|| async { axum::Json(openapi::ApiDoc::openapi()) }),
+            get(|| async { axum::Json(OPENAPI_DOC.clone()) }),
         )
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
@@ -579,12 +668,25 @@ pub async fn run_server(config: ServerConfig) -> Result<()> {
                 .max_age(Duration::from_secs(3600)),
         )
     } else if let Some(ref origins) = config.cors_origins {
-        // Parse specific origins
-        let origins: Vec<_> = origins.iter().filter_map(|o| o.parse().ok()).collect();
-        if !origins.is_empty() {
+        // Parse specific origins and warn on any invalid values
+        let mut parsed_origins = Vec::with_capacity(origins.len());
+        for origin in origins {
+            match origin.parse() {
+                Ok(val) => parsed_origins.push(val),
+                Err(_) => {
+                    tracing::warn!(origin = %origin, "Ignoring invalid CORS origin");
+                }
+            }
+        }
+        if parsed_origins.is_empty() && !origins.is_empty() {
+            return Err(NxvError::Config(
+                "No valid CORS origins provided in --cors-origins".to_string(),
+            ));
+        }
+        if !parsed_origins.is_empty() {
             Some(
                 CorsLayer::new()
-                    .allow_origin(origins)
+                    .allow_origin(parsed_origins)
                     .allow_methods(Any)
                     .allow_headers(Any)
                     .max_age(Duration::from_secs(3600)),
@@ -597,8 +699,20 @@ pub async fn run_server(config: ServerConfig) -> Result<()> {
     };
 
     // Configure rate limiting if enabled
-    let rate_limit = config.rate_limit.map(|rps| {
-        let burst = config.rate_limit_burst.unwrap_or((rps * 2) as u32);
+    let rate_limit = if let Some(rps) = config.rate_limit {
+        if rps == 0 {
+            return Err(NxvError::Config(
+                "Rate limit (--rate-limit) must be greater than 0".to_string(),
+            ));
+        }
+        let burst = config
+            .rate_limit_burst
+            .unwrap_or_else(|| rps.saturating_mul(2).min(u32::MAX as u64) as u32);
+        if burst == 0 {
+            return Err(NxvError::Config(
+                "Rate limit burst (--rate-limit-burst) must be greater than 0".to_string(),
+            ));
+        }
         tracing::info!(
             requests_per_second = rps,
             burst_size = burst,
@@ -610,8 +724,10 @@ pub async fn run_server(config: ServerConfig) -> Result<()> {
         };
         // Store config in app state for metrics endpoint
         app_state.rate_limit_config = Some(rl_config.clone());
-        rl_config
-    });
+        Some(rl_config)
+    } else {
+        None
+    };
 
     let state = Arc::new(app_state);
     let app = build_router(state, cors, rate_limit);
@@ -626,32 +742,57 @@ pub async fn run_server(config: ServerConfig) -> Result<()> {
     tracing::info!(url = %format!("http://{}/docs", addr), "API documentation");
     tracing::info!("Press Ctrl+C to stop");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(NxvError::Io)?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .map_err(NxvError::Io)?;
 
     tracing::info!("Server stopped");
 
     Ok(())
 }
 
-/// Await a CTRL+C (SIGINT) to trigger graceful shutdown.
-///
-/// Completes when the process receives a CTRL+C; panics if the signal handler cannot be installed.
-///
-/// # Examples
-///
-/// ```
-/// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// shutdown_signal().await;
-/// // proceed with shutdown
-/// # });
-/// ```
+/// Await a CTRL+C (SIGINT) or SIGTERM (on Unix) to trigger graceful shutdown.
 async fn shutdown_signal() {
-    tokio::signal::ctrl_c()
-        .await
-        .expect("Failed to install CTRL+C signal handler");
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("Failed to install CTRL+C signal handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("Failed to install SIGTERM signal handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+
+/// Set `Cache-Control: public, max-age=3600` on successful (`2xx`) API
+/// responses and `no-cache, no-store, must-revalidate` on error responses.
+async fn apply_api_cache_control(req: Request, next: Next) -> Response {
+    let mut response = next.run(req).await;
+    if !response.headers().contains_key(header::CACHE_CONTROL) {
+        let value = if response.status().is_success() {
+            HeaderValue::from_static("public, max-age=3600")
+        } else {
+            HeaderValue::from_static("no-cache, no-store, must-revalidate")
+        };
+        response.headers_mut().insert(header::CACHE_CONTROL, value);
+    }
+    response
 }
 
 /// Record every HTTP request in the metrics store. Latency samples are
@@ -1489,5 +1630,173 @@ mod tests {
                 i + 1
             );
         }
+    }
+
+    /// Direct TCP clients without proxy headers must work under rate limiting
+    /// (requires `into_make_service_with_connect_info::<SocketAddr>()`).
+    #[tokio::test]
+    async fn test_rate_limiting_direct_tcp_without_proxy_headers() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        create_test_db(&db_path);
+
+        let state = Arc::new(AppState::new(db_path));
+        let rate_limit = Some(RateLimitConfig {
+            requests_per_second: 1,
+            burst_size: 1,
+        });
+        let app = build_router(state, None, rate_limit);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/v1/health");
+        let resp1 = client.get(&url).send().await.unwrap();
+        assert_eq!(resp1.status(), reqwest::StatusCode::OK);
+
+        let resp2 = client.get(&url).send().await.unwrap();
+        assert_eq!(resp2.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_run_server_rejects_zero_rate_limit() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        create_test_db(&db_path);
+
+        let err = run_server(ServerConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            db_path,
+            cors: false,
+            cors_origins: None,
+            rate_limit: Some(0),
+            rate_limit_burst: None,
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(err, NxvError::Config(_)));
+    }
+
+    #[tokio::test]
+    async fn test_limit_zero_is_capped_to_max_limit() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        let db = Database::open(&db_path).unwrap();
+        for i in 0..120 {
+            db.connection()
+                .execute(
+                    "INSERT INTO package_versions
+                     (name, version, first_commit_hash, first_commit_date, last_commit_hash, last_commit_date, attribute_path, description)
+                     VALUES (?1, '1.0.0', 'a111111111111111111111111111111111111111', 1700000000, 'a111111111111111111111111111111111111111', 1700000000, ?1, 'matching tool')",
+                    [format!("bulkpkg{i:03}")],
+                )
+                .unwrap();
+        }
+
+        let state = Arc::new(AppState::new(db_path));
+        let app = build_router(state, None, None);
+
+        let (status, json) = get_json(&app, "/api/v1/search?q=bulkpkg&limit=0").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["data"].as_array().unwrap().len(), types::MAX_LIMIT);
+        assert_eq!(json["meta"]["limit"], types::MAX_LIMIT);
+        assert_eq!(json["meta"]["has_more"], true);
+
+        let (status, desc_json) =
+            get_json(&app, "/api/v1/search/description?q=matching&limit=0").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            desc_json["data"].as_array().unwrap().len(),
+            types::MAX_LIMIT
+        );
+        assert_eq!(desc_json["meta"]["limit"], types::MAX_LIMIT);
+        assert_eq!(desc_json["meta"]["has_more"], true);
+    }
+
+    #[tokio::test]
+    async fn test_api_error_responses_are_not_cached() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        create_test_db(&db_path);
+
+        let state = Arc::new(AppState::new(db_path));
+        let app = build_router(state, None, None);
+
+        let ok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/packages/python311")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(
+            ok_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=3600"
+        );
+
+        let err_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/packages/does-not-exist")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(err_resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            err_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache, no-store, must-revalidate"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_db_pool_reloads_after_atomic_replacement() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("index.db");
+        create_test_db(&db_path);
+
+        let state = Arc::new(AppState::new(db_path.clone()));
+        let app = build_router(state, None, None);
+
+        // Warm the pool against the initial database.
+        let (status, _) = get_json(&app, "/api/v1/packages/newpkg").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Atomically replace index.db with a newer database containing `newpkg`.
+        let next_path = dir.path().join("index.db.next");
+        let next_db = Database::open(&next_path).unwrap();
+        next_db
+            .connection()
+            .execute(
+                "INSERT INTO package_versions
+                 (name, version, first_commit_hash, first_commit_date, last_commit_hash, last_commit_date, attribute_path)
+                 VALUES ('newpkg', '2.0.0', 'b222222222222222222222222222222222222222', 1700000000, 'b222222222222222222222222222222222222222', 1700000000, 'newpkg')",
+                [],
+            )
+            .unwrap();
+        drop(next_db);
+        std::fs::rename(&next_path, &db_path).unwrap();
+
+        let (status, json) = get_json(&app, "/api/v1/packages/newpkg").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["data"][0]["version"], "2.0.0");
     }
 }

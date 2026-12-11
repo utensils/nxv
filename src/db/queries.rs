@@ -80,18 +80,43 @@ fn is_plain_nix_identifier(segment: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '\'' | '-'))
 }
 
+/// Safely wrap a value in POSIX single quotes, escaping any embedded `'`.
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Safely take up to `max_bytes` from a string without splitting a UTF-8 codepoint.
+pub(crate) fn safe_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        s
+    } else {
+        &s[..s.floor_char_boundary(max_bytes)]
+    }
+}
+
+/// True when a shell token contains only unquoted-safe identifier/path characters.
+fn is_shell_safe_bare(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b'#' | b':')
+        })
+}
+
 /// Prepare an attribute path for command emission: re-quote segments that
 /// aren't valid bare Nix identifiers. Returns the printable path and whether
-/// any segment needed quoting (the caller must then shell-quote the ref).
+/// any segment needed quoting (or contains shell metacharacters like `'`).
 pub(crate) fn nix_attr_for_command(attr: &str) -> (String, bool) {
-    let mut quoted_any = false;
+    let mut needs_shell_quoting = false;
     let parts: Vec<String> = attr
         .split('.')
         .map(|segment| {
             if is_plain_nix_identifier(segment) {
+                if segment.contains('\'') {
+                    needs_shell_quoting = true;
+                }
                 segment.to_string()
             } else {
-                quoted_any = true;
+                needs_shell_quoting = true;
                 format!(
                     "\"{}\"",
                     segment
@@ -102,7 +127,7 @@ pub(crate) fn nix_attr_for_command(attr: &str) -> (String, bool) {
             }
         })
         .collect();
-    (parts.join("."), quoted_any)
+    (parts.join("."), needs_shell_quoting)
 }
 
 /// Represents a package version entry from the database.
@@ -210,12 +235,12 @@ impl PackageVersion {
 
     /// Get the short (7-char) first commit hash.
     pub fn first_commit_short(&self) -> &str {
-        &self.first_commit_hash[..7.min(self.first_commit_hash.len())]
+        safe_prefix(&self.first_commit_hash, 7)
     }
 
     /// Get the short (7-char) last commit hash.
     pub fn last_commit_short(&self) -> &str {
-        &self.last_commit_hash[..7.min(self.last_commit_hash.len())]
+        safe_prefix(&self.last_commit_hash, 7)
     }
 
     /// Check if the last commit predates flake.nix in nixpkgs.
@@ -238,16 +263,21 @@ impl PackageVersion {
         let (attr, attr_quoted) = nix_attr_for_command(&self.attribute_path);
 
         if self.predates_flakes() {
+            let expr = format!(
+                "(import (builtins.fetchTarball \"https://github.com/NixOS/nixpkgs/archive/{}.tar.gz\") {{}}).{}",
+                self.last_commit_hash, attr
+            );
             format!(
-                "{}nix-shell -p '(import (builtins.fetchTarball \"https://github.com/NixOS/nixpkgs/archive/{}.tar.gz\") {{}}).{}'",
-                insecure_prefix, self.last_commit_hash, attr
+                "{}nix-shell -p {}",
+                insecure_prefix,
+                shell_single_quote(&expr)
             )
         } else {
             let impure_flag = if self.is_insecure() { " --impure" } else { "" };
             let flake_ref = format!("nixpkgs/{}#{}", self.last_commit_hash, attr);
-            // Quoted attr segments contain double quotes the shell would eat.
-            let flake_ref = if attr_quoted {
-                format!("'{flake_ref}'")
+            // Quoted attr segments contain double quotes or single quotes the shell would interpret.
+            let flake_ref = if attr_quoted || !is_shell_safe_bare(&flake_ref) {
+                shell_single_quote(&flake_ref)
             } else {
                 flake_ref
             };
@@ -272,15 +302,26 @@ impl PackageVersion {
         let (attr, attr_quoted) = nix_attr_for_command(&self.attribute_path);
 
         if self.predates_flakes() {
+            let expr = format!(
+                "(import (builtins.fetchTarball \"https://github.com/NixOS/nixpkgs/archive/{}.tar.gz\") {{}}).{}",
+                self.last_commit_hash, attr
+            );
+            let run_cmd = if is_shell_safe_bare(&self.attribute_path) {
+                self.attribute_path.clone()
+            } else {
+                shell_single_quote(&self.attribute_path)
+            };
             format!(
-                "{}nix-shell -p '(import (builtins.fetchTarball \"https://github.com/NixOS/nixpkgs/archive/{}.tar.gz\") {{}}).{}' --run {}",
-                insecure_prefix, self.last_commit_hash, attr, self.attribute_path
+                "{}nix-shell -p {} --run {}",
+                insecure_prefix,
+                shell_single_quote(&expr),
+                run_cmd
             )
         } else {
             let impure_flag = if self.is_insecure() { " --impure" } else { "" };
             let flake_ref = format!("nixpkgs/{}#{}", self.last_commit_hash, attr);
-            let flake_ref = if attr_quoted {
-                format!("'{flake_ref}'")
+            let flake_ref = if attr_quoted || !is_shell_safe_bare(&flake_ref) {
+                shell_single_quote(&flake_ref)
             } else {
                 flake_ref
             };
@@ -666,23 +707,33 @@ pub fn search_version_suggestion_candidates(
     preferred_version_prefix: &str,
     limit: usize,
 ) -> Result<Vec<PackageVersion>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT * FROM package_versions \
-          WHERE attribute_path LIKE ? ESCAPE '\\' \
-            AND {ATTR_DEPTH_RANK} = ? \
-          ORDER BY CASE WHEN version LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, \
-                   CASE WHEN attribute_path = ? THEN 0 ELSE 1 END, \
-                   last_commit_date DESC, id ASC \
-          LIMIT ?"
+    // Use a materialized CTE so SQLite ranks against the covering search index
+    // (attribute_path, version, last_commit_date, id) before fetching wide rows.
+    let mut stmt = conn.prepare_cached(&format!(
+        "WITH candidates AS MATERIALIZED ( \
+             SELECT id, \
+                    CASE WHEN version LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END AS version_rank, \
+                    CASE WHEN attribute_path = ? THEN 0 ELSE 1 END AS exact_rank, \
+                    last_commit_date \
+               FROM package_versions \
+              WHERE attribute_path LIKE ? ESCAPE '\\' \
+                AND {ATTR_DEPTH_RANK} = ? \
+              ORDER BY version_rank, exact_rank, last_commit_date DESC, id ASC \
+              LIMIT ? \
+         ) \
+         SELECT pv.* \
+           FROM candidates c \
+           JOIN package_versions pv ON pv.id = c.id \
+          ORDER BY c.version_rank, c.exact_rank, c.last_commit_date DESC, c.id ASC"
     ))?;
     let package_pattern = format!("{}%", escape_like_pattern(package));
     let version_pattern = format!("{}%", escape_like_pattern(preferred_version_prefix));
     let rows = stmt.query_map(
         rusqlite::params![
-            package_pattern,
-            depth as i64,
             version_pattern,
             package,
+            package_pattern,
+            depth as i64,
             limit as i64
         ],
         PackageVersion::from_row,
@@ -1366,10 +1417,10 @@ pub fn complete_package_prefix(
 
     let lower_prefix = prefix.to_ascii_lowercase();
     if use_package_attrs && let Some(upper) = prefix_upper_bound(&lower_prefix) {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT attribute_path FROM package_attrs \
              WHERE attribute_path_lc >= ? AND attribute_path_lc < ? \
-             ORDER BY attribute_path LIMIT ?",
+             ORDER BY attribute_path_lc, attribute_path LIMIT ?",
         )?;
         let rows = stmt.query_map(
             rusqlite::params![lower_prefix, upper, limit as i64],
@@ -2843,5 +2894,24 @@ mod tests {
         assert!(cmd.contains("--run test"));
         // Legacy commands don't use --impure
         assert!(!cmd.contains("--impure"));
+    }
+
+    #[test]
+    fn test_nix_commands_shell_quote_single_quotes_and_special_chars() {
+        let mut pkg = make_test_package(Utc.timestamp_opt(1700000000, 0).unwrap(), None);
+        pkg.attribute_path = "foo'bar".to_string();
+        assert_eq!(
+            pkg.nix_shell_cmd(),
+            "nix shell 'nixpkgs/def1234567890#foo'\\''bar'"
+        );
+        assert_eq!(
+            pkg.nix_run_cmd(),
+            "nix run 'nixpkgs/def1234567890#foo'\\''bar'"
+        );
+
+        let mut legacy = make_test_package(Utc.timestamp_opt(1546300800, 0).unwrap(), None);
+        legacy.attribute_path = "foo'bar".to_string();
+        assert!(legacy.nix_shell_cmd().contains("foo'\\''bar"));
+        assert!(legacy.nix_run_cmd().ends_with("--run 'foo'\\''bar'"));
     }
 }

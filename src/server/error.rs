@@ -6,9 +6,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
+use utoipa::ToSchema;
 
 /// API error response body.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct ApiErrorBody {
     pub code: String,
     pub message: String,
@@ -210,6 +211,9 @@ impl From<crate::error::NxvError> for ApiError {
                 ApiError::unavailable("No package index found. Run 'nxv sync' first.")
             }
             NxvError::CorruptIndex(msg) => ApiError::unavailable(format!("Corrupt index: {}", msg)),
+            NxvError::IncompatibleIndex(msg) => {
+                ApiError::unavailable(format!("Incompatible index: {}", msg))
+            }
             NxvError::PackageNotFound(name) => {
                 ApiError::not_found(format!("Package '{}' not found", name))
             }

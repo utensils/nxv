@@ -131,7 +131,7 @@ pub struct SearchParams {
     /// Reverse sort order (default: false).
     #[serde(default)]
     pub reverse: bool,
-    /// Maximum number of results (default: 50, 0 for unlimited).
+    /// Maximum number of results (default: 50, max: 100; 0 is treated as max).
     #[serde(default = "default_limit")]
     pub limit: usize,
     /// Number of results to skip (default: 0).

@@ -233,54 +233,30 @@ fn verify_checksum(sums_content: &str, asset_name: &str, data: &[u8]) -> Result<
 /// `cargo build` green on targets we don't ship binaries for.
 #[cfg(unix)]
 fn replace_binary(new_binary: &[u8], exe_path: &Path) -> Result<()> {
+    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt;
 
     let exe_dir = exe_path
         .parent()
         .context("cannot determine binary directory")?;
 
-    let pid = std::process::id();
-    let tmp_path = exe_dir.join(format!(".nxv-update-{pid}"));
-    // PID-suffixed backup so a crashed previous run or a concurrent update
-    // attempt doesn't block the rename. `exe_path.with_extension("old")`
-    // would always be `nxv.old`, which collides.
-    let backup_path = exe_dir.join(format!(".nxv-backup-{pid}.old"));
-
-    std::fs::write(&tmp_path, new_binary).context("failed to write new binary to temp file")?;
-
-    // From here on, every early-error path must clean up `tmp_path` so
-    // repeated failed updates don't accumulate stray `.nxv-update-<pid>` files.
-    if let Err(e) = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755)) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e).context("failed to set permissions on new binary");
-    }
-
-    if let Err(e) = std::fs::rename(exe_path, &backup_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e).with_context(|| {
-            format!(
-                "failed to move current binary to backup at {}",
-                backup_path.display()
-            )
-        });
-    }
-
-    if let Err(e) = std::fs::rename(&tmp_path, exe_path) {
-        // Best-effort rollback. If it fails too, tell the user where the
-        // backup lives so they can restore by hand.
-        let rollback = std::fs::rename(&backup_path, exe_path);
-        let _ = std::fs::remove_file(&tmp_path);
-        if let Err(rb) = rollback {
-            bail!(
-                "failed to install new binary: {e}; rollback also failed: {rb}. \
-                 Previous binary is preserved at {}",
-                backup_path.display()
-            );
-        }
-        bail!("failed to install new binary: {e}");
-    }
-
-    let _ = std::fs::remove_file(&backup_path);
+    // Write to a uniquely named temporary file in the same directory so POSIX
+    // rename(2) atomically swaps the directory entry in a single syscall with
+    // no window where `exe_path` is absent.
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".nxv-update-")
+        .tempfile_in(exe_dir)
+        .context("failed to create temp file for binary update")?;
+    tmp.write_all(new_binary)
+        .context("failed to write new binary to temp file")?;
+    tmp.as_file()
+        .sync_all()
+        .context("failed to flush new binary to disk")?;
+    std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755))
+        .context("failed to set permissions on new binary")?;
+    tmp.persist(exe_path)
+        .map_err(|e| e.error)
+        .context("failed to install new binary")?;
 
     // macOS: strip the quarantine attribute so Gatekeeper doesn't prompt.
     #[cfg(target_os = "macos")]
@@ -425,7 +401,11 @@ fn download_asset(
         None
     };
 
-    let mut data = Vec::with_capacity(size as usize);
+    // Cap pre-allocation and total asset size (256 MiB) so an untrusted or
+    // corrupted release metadata response cannot trigger an OOM abort.
+    const MAX_ASSET_BYTES: usize = 256 * 1024 * 1024;
+    let initial_cap = usize::try_from(size).unwrap_or(0).min(64 * 1024 * 1024);
+    let mut data = Vec::with_capacity(initial_cap);
     let mut buf = [0u8; 64 * 1024];
     loop {
         use std::io::Read as _;
@@ -434,6 +414,12 @@ fn download_asset(
             .context("error reading download stream")?;
         if n == 0 {
             break;
+        }
+        if data.len().saturating_add(n) > MAX_ASSET_BYTES {
+            bail!(
+                "release asset exceeds maximum supported size ({} MiB)",
+                MAX_ASSET_BYTES / (1024 * 1024)
+            );
         }
         data.extend_from_slice(&buf[..n]);
         if let Some(bar) = &pb {
