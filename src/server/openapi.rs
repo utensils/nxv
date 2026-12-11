@@ -2,9 +2,10 @@
 
 use utoipa::OpenApi;
 
+use super::error::ApiErrorBody;
 use super::handlers;
 use super::types::*;
-use crate::search::{SearchResolution, SearchScope, SearchSuggestion};
+use crate::search::{SearchResolution, SearchScope, SearchSuggestion, SortOrder};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -31,12 +32,16 @@ use crate::search::{SearchResolution, SearchScope, SearchSuggestion};
         handlers::get_metrics,
     ),
     components(schemas(
+        ApiErrorBody,
         PaginationMeta,
         HealthResponse,
         MetricsResponse,
         ServerMetrics,
         DatabaseMetrics,
         RateLimitMetrics,
+        RuntimeMetrics,
+        LatencyMetrics,
+        ActivityBucketSchema,
         VersionHistorySchema,
         PackageVersionSchema,
         IndexStatsSchema,
@@ -44,6 +49,7 @@ use crate::search::{SearchResolution, SearchScope, SearchSuggestion};
         SearchResolution,
         SearchScope,
         SearchSuggestion,
+        SortOrder,
     )),
     tags(
         (name = "packages", description = "Package search and information"),

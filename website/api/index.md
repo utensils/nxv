@@ -37,7 +37,8 @@ No authentication required. Rate limiting can be enabled per IP address with
 
 ## Response Wrapper
 
-All responses use a standard wrapper:
+Data endpoints use a standard wrapper (operational endpoints `/health` and
+`/metrics` return unwrapped JSON objects):
 
 ```json
 {
@@ -211,7 +212,7 @@ curl "http://localhost:8080/api/v1/packages/python311/history"
       "first_seen": "2023-04-05T00:00:00Z",
       "last_seen": "2023-06-14T00:00:00Z",
       "is_insecure": true,
-      "vulnerabilities": "[\"CVE-2023-24329\"]"
+      "vulnerabilities": ["CVE-2023-24329"]
     }
   ]
 }
@@ -221,8 +222,8 @@ curl "http://localhost:8080/api/v1/packages/python311/history"
 version**, resolved by package name so every attribute packaging the same build
 agrees. `vulnerabilities` carries the advisory text and is omitted when the
 version is clean. Neither field tells you whether nix will refuse to build a
-given attribute at a given revision — for that, read `known_vulnerabilities` from
-`/packages/{attr}/versions/{version}/first`.
+given attribute at a given revision — for that, read `known_vulnerabilities`
+from `/packages/{attr}/versions/{version}/first`.
 
 ### Index Statistics
 
@@ -249,6 +250,7 @@ GET /api/v1/stats
         "releases_pending": 0,
         "releases_failed": 23,
         "releases_skipped": 0,
+        "releases_needing_eval": 0,
         "newest_release": "nixpkgs-26.11pre1014844.b503dde36150",
         "newest_release_date": "2026-06-11T00:00:00Z"
       }

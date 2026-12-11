@@ -302,7 +302,7 @@ const SLOW_QUERIES = [
 ];
 
 // Helper to make request and track metrics
-function apiRequest(name, url, metricTrend) {
+function apiRequest(name, url, metricTrend, accept400 = false) {
   const start = Date.now();
   const finalUrl = cacheBust(url);
   const headers = { 'Accept': 'application/json' };
@@ -325,10 +325,11 @@ function apiRequest(name, url, metricTrend) {
   }
 
   const success = check(res, {
-    'status is 200 or 404': (r) => r.status === 200 || r.status === 404,
+    'status is expected': (r) =>
+      r.status === 200 || r.status === 404 || (accept400 && r.status === 400),
     'response is JSON': (r) => {
       const ct = r.headers['Content-Type'] || '';
-      return ct.includes('application/json');
+      return ct.includes('application/json') || (accept400 && r.status === 400);
     },
   });
 
@@ -449,18 +450,18 @@ export function exploitTest() {
     const query = 'python';
     const weirdLimit = randomChoice([-1, 0, -999999, 'abc', '', 'null', 'undefined', '1e10']);
     const url = `${API_BASE}/search?q=${query}&limit=${weirdLimit}`;
-    apiRequest('exploit_bad_limit', url, slowQueryLatency);
+    apiRequest('exploit_bad_limit', url, slowQueryLatency, true);
   } else if (rand < 0.75) {
     // 10% - Negative/weird offset values
     const query = 'python';
     const weirdOffset = randomChoice([-1, -999999, 2147483647, 'abc', '1e10']);
     const url = `${API_BASE}/search?q=${query}&offset=${weirdOffset}&limit=10`;
-    apiRequest('exploit_bad_offset', url, slowQueryLatency);
+    apiRequest('exploit_bad_offset', url, slowQueryLatency, true);
   } else if (rand < 0.85) {
     // 10% - Empty or whitespace-only queries
     const emptyQuery = randomChoice(['', ' ', '  ', '\t', '\n', '%20', '%00']);
     const url = `${API_BASE}/search?q=${encodeURIComponent(emptyQuery)}&limit=50`;
-    apiRequest('exploit_empty', url, slowQueryLatency);
+    apiRequest('exploit_empty', url, slowQueryLatency, true);
   } else if (rand < 0.95) {
     // 10% - Very long package names/versions
     const longName = 'a'.repeat(randomChoice([100, 500, 1000, 5000]));
@@ -594,13 +595,5 @@ export function handleSummary(data) {
     console.log(`${key}: ${value}`);
   }
 
-  return {
-    stdout: textSummary(data, { indent: ' ', enableColors: true }),
-  };
-}
-
-// Text summary helper (simplified, k6 has built-in)
-function textSummary(data, options) {
-  // Return empty - let k6 handle the default summary
-  return '';
+  return {};
 }

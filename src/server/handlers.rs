@@ -24,34 +24,27 @@ use crate::search::{self, SearchOptions};
 use crate::version;
 
 use super::AppState;
-use super::error::ApiError;
+use super::error::{ApiError, ApiErrorBody};
 use super::types::{self, *};
+use crate::search::SortOrder;
 
-/// Execute a database operation with concurrency limiting and timeout.
+/// Execute a database operation with concurrency limiting, connection pooling, and timeout.
 ///
 /// This helper:
-/// 1. Acquires a semaphore permit to limit concurrent DB connections
-/// 2. Wraps the spawn_blocking call in a timeout
-/// 3. Provides appropriate error responses for capacity/timeout issues
-///
-/// # Arguments
-///
-/// * `state` - The application state containing semaphore and timeout config
-/// * `operation` - A closure that performs the database operation
-///
-/// # Returns
-///
-/// The result of the database operation, or an ApiError for timeout/capacity issues.
+/// 1. Acquires an owned semaphore permit to limit concurrent DB connections
+/// 2. Moves the permit into `spawn_blocking` so it stays held even if the outer timeout fires
+/// 3. Reuses a warm read-only SQLite connection (automatically invalidated on DB file replacement)
+/// 4. Wraps the `spawn_blocking` call in a timeout (returning 504 on timeout)
 async fn run_db_operation<T, F>(state: &AppState, operation: F) -> Result<T, ApiError>
 where
     T: Send + 'static,
-    F: FnOnce() -> Result<T, crate::error::NxvError> + Send + 'static,
+    F: FnOnce(&Database) -> Result<T, crate::error::NxvError> + Send + 'static,
 {
-    // Try to acquire a semaphore permit with a short timeout
-    // If we can't get a permit quickly, the server is overloaded
+    // Try to acquire an owned semaphore permit with a short timeout.
+    // If we can't get a permit quickly, the server is overloaded.
     let permit = match tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        state.db_semaphore.acquire(),
+        Arc::clone(&state.db_semaphore).acquire_owned(),
     )
     .await
     {
@@ -67,12 +60,21 @@ where
         }
     };
 
-    // Run the blocking operation with a timeout
-    let timeout = state.db_timeout;
-    let result = tokio::time::timeout(timeout, tokio::task::spawn_blocking(operation)).await;
+    let db_path = state.db_path.clone();
+    let db_pool = Arc::clone(&state.db_pool);
+    let max_connections = state.max_db_connections;
 
-    // Release the permit (done automatically when dropped, but be explicit)
-    drop(permit);
+    // Run the blocking operation with a timeout. The owned permit is moved into
+    // the closure so it is only released once SQLite actually finishes.
+    let timeout = state.db_timeout;
+    let result = tokio::time::timeout(
+        timeout,
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            AppState::with_pooled_db(&db_path, &db_pool, max_connections, operation)
+        }),
+    )
+    .await;
 
     match result {
         Ok(Ok(Ok(value))) => Ok(value),
@@ -133,15 +135,17 @@ params(
 ("exact" = Option<bool>, Query, description = "Exact match only"),
 ("all_depths" = Option<bool>, Query, description = "Include every attribute-path depth (requires version)"),
 ("license" = Option<String>, Query, description = "Filter by license"),
-("sort" = Option<String>, Query, description = "Sort order: relevance, date, version, or name"),
+("sort" = Option<SortOrder>, Query, description = "Sort order: relevance, date, version, or name"),
 ("reverse" = Option<bool>, Query, description = "Reverse sort order"),
-("limit" = Option<usize>, Query, description = "Maximum results (default: 50)"),
+("limit" = Option<usize>, Query, description = "Maximum results (default: 50, max: 100)"),
 ("offset" = Option<usize>, Query, description = "Results to skip"),
 ),
 responses(
 (status = 200, description = "Search results", body = ApiResponse<Vec<PackageVersionSchema>>),
-(status = 400, description = "Invalid parameters"),
-(status = 503, description = "Index not available"),
+(status = 400, description = "Invalid parameters", body = ApiErrorBody),
+(status = 429, description = "Rate limit exceeded"),
+(status = 503, description = "Index not available", body = ApiErrorBody),
+(status = 504, description = "Database operation timed out", body = ApiErrorBody),
 ),
 tag = "packages"
 )]
@@ -150,8 +154,6 @@ pub async fn search_packages(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SearchParams>,
 ) -> Result<Json<ApiResponse<Vec<PackageVersion>>>, ApiError> {
-    let db_path = state.db_path.clone();
-
     if params.all_depths && params.version.is_none() {
         return Err(ApiError::bad_request(
             "all_depths=true requires a version filter",
@@ -163,8 +165,12 @@ pub async fn search_packages(
         ));
     }
 
-    // Cap limit to prevent memory exhaustion from malicious requests
-    let capped_limit = params.limit.min(types::MAX_LIMIT);
+    // Cap limit to prevent memory exhaustion from malicious requests; 0 maps to MAX_LIMIT.
+    let capped_limit = if params.limit == 0 {
+        types::MAX_LIMIT
+    } else {
+        params.limit.min(types::MAX_LIMIT)
+    };
 
     let opts = SearchOptions {
         query: params.q,
@@ -184,9 +190,8 @@ pub async fn search_packages(
     let limit = opts.limit;
     let offset = opts.offset;
 
-    let result = run_db_operation(&state, move || {
+    let result = run_db_operation(&state, move |db| {
         let _span = tracing::info_span!("db_search").entered();
-        let db = Database::open_readonly(&db_path)?;
         search::execute_search(db.connection(), &opts)
     })
     .await?;
@@ -226,13 +231,18 @@ get,
 path = "/api/v1/search/description",
 params(
 ("q" = String, Query, description = "Search query for descriptions"),
-("limit" = Option<usize>, Query, description = "Maximum results (default: 50)"),
+("license" = Option<String>, Query, description = "Filter by license"),
+("sort" = Option<SortOrder>, Query, description = "Sort order: relevance, date, version, or name"),
+("reverse" = Option<bool>, Query, description = "Reverse sort order"),
+("limit" = Option<usize>, Query, description = "Maximum results (default: 50, max: 100)"),
 ("offset" = Option<usize>, Query, description = "Results to skip"),
 ),
 responses(
 (status = 200, description = "Search results", body = ApiResponse<Vec<PackageVersionSchema>>),
-(status = 400, description = "Invalid parameters"),
-(status = 503, description = "Index not available"),
+(status = 400, description = "Invalid parameters", body = ApiErrorBody),
+(status = 429, description = "Rate limit exceeded"),
+(status = 503, description = "Index not available", body = ApiErrorBody),
+(status = 504, description = "Database operation timed out", body = ApiErrorBody),
 ),
 tag = "packages"
 )]
@@ -241,33 +251,46 @@ pub async fn search_description(
     State(state): State<Arc<AppState>>,
     Query(params): Query<DescriptionSearchParams>,
 ) -> Result<Json<ApiResponse<Vec<PackageVersion>>>, ApiError> {
-    let db_path = state.db_path.clone();
-    let query = params.q.clone();
-    // Cap limit to prevent memory exhaustion from malicious requests
-    let limit = params.limit.min(types::MAX_LIMIT);
+    // Cap limit to prevent memory exhaustion from malicious requests; 0 maps to MAX_LIMIT.
+    let limit = if params.limit == 0 {
+        types::MAX_LIMIT
+    } else {
+        params.limit.min(types::MAX_LIMIT)
+    };
     let offset = params.offset;
 
-    let results = run_db_operation(&state, move || {
+    let opts = SearchOptions {
+        query: params.q,
+        version: None,
+        exact: false,
+        all_depths: false,
+        desc: true,
+        license: params.license,
+        sort: params.sort,
+        reverse: params.reverse,
+        full: false,
+        limit,
+        offset,
+    };
+
+    let result = run_db_operation(&state, move |db| {
         let _span = tracing::info_span!("db_fts_search").entered();
-        let db = Database::open_readonly(&db_path)?;
-        queries::search_by_description(db.connection(), &query)
+        search::execute_search(db.connection(), &opts)
     })
     .await?;
 
-    let total = results.len();
-    tracing::debug!(total, "Description search completed");
-
-    // Apply pagination
-    let data: Vec<_> = if limit > 0 {
-        results.into_iter().skip(offset).take(limit).collect()
-    } else {
-        results.into_iter().skip(offset).collect()
-    };
-
-    let has_more = limit > 0 && total > offset + data.len();
+    tracing::debug!(
+        total = result.total,
+        returned = result.data.len(),
+        "Description search completed"
+    );
 
     Ok(Json(ApiResponse::with_pagination(
-        data, total, limit, offset, has_more,
+        result.data,
+        result.total,
+        limit,
+        offset,
+        result.has_more,
     )))
 }
 
@@ -305,12 +328,10 @@ pub async fn get_package(
     State(state): State<Arc<AppState>>,
     Path(attr): Path<String>,
 ) -> Result<Json<ApiResponse<Vec<PackageVersion>>>, ApiError> {
-    let db_path = state.db_path.clone();
     let attr_clone = attr.clone();
 
-    let packages = run_db_operation(&state, move || {
+    let packages = run_db_operation(&state, move |db| {
         let _span = tracing::info_span!("db_get_package").entered();
-        let db = Database::open_readonly(&db_path)?;
         queries::search_by_attr_exact(db.connection(), &attr_clone)
     })
     .await?;
@@ -344,12 +365,10 @@ pub async fn get_version_history(
     State(state): State<Arc<AppState>>,
     Path(attr): Path<String>,
 ) -> Result<Json<ApiResponse<Vec<VersionHistorySchema>>>, ApiError> {
-    let db_path = state.db_path.clone();
     let attr_clone = attr.clone();
 
-    let history = run_db_operation(&state, move || {
+    let history = run_db_operation(&state, move |db| {
         let _span = tracing::info_span!("db_get_history").entered();
-        let db = Database::open_readonly(&db_path)?;
         queries::get_version_history(db.connection(), &attr_clone)
     })
     .await?;
@@ -407,14 +426,12 @@ pub async fn get_version_info(
     State(state): State<Arc<AppState>>,
     Path((attr, version)): Path<(String, String)>,
 ) -> Result<Json<ApiResponse<PackageVersion>>, ApiError> {
-    let db_path = state.db_path.clone();
     let attr_clone = attr.clone();
     let version_clone = version.clone();
 
     // Get the most recent occurrence of this version
-    let pkg = run_db_operation(&state, move || {
+    let pkg = run_db_operation(&state, move |db| {
         let _span = tracing::info_span!("db_get_version").entered();
-        let db = Database::open_readonly(&db_path)?;
         queries::get_last_occurrence(db.connection(), &attr_clone, &version_clone)
     })
     .await?;
@@ -473,13 +490,11 @@ pub async fn get_first_occurrence(
     State(state): State<Arc<AppState>>,
     Path((attr, version)): Path<(String, String)>,
 ) -> Result<Json<ApiResponse<PackageVersion>>, ApiError> {
-    let db_path = state.db_path.clone();
     let attr_clone = attr.clone();
     let version_clone = version.clone();
 
-    let pkg = run_db_operation(&state, move || {
+    let pkg = run_db_operation(&state, move |db| {
         let _span = tracing::info_span!("db_get_first_occurrence").entered();
-        let db = Database::open_readonly(&db_path)?;
         queries::get_first_occurrence(db.connection(), &attr_clone, &version_clone)
     })
     .await?;
@@ -519,13 +534,11 @@ pub async fn get_last_occurrence(
     State(state): State<Arc<AppState>>,
     Path((attr, version)): Path<(String, String)>,
 ) -> Result<Json<ApiResponse<PackageVersion>>, ApiError> {
-    let db_path = state.db_path.clone();
     let attr_clone = attr.clone();
     let version_clone = version.clone();
 
-    let pkg = run_db_operation(&state, move || {
+    let pkg = run_db_operation(&state, move |db| {
         let _span = tracing::info_span!("db_get_last_occurrence").entered();
-        let db = Database::open_readonly(&db_path)?;
         queries::get_last_occurrence(db.connection(), &attr_clone, &version_clone)
     })
     .await?;
@@ -579,11 +592,8 @@ tag = "stats"
 pub async fn get_stats(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResponse<IndexStatsSchema>>, ApiError> {
-    let db_path = state.db_path.clone();
-
-    let stats = run_db_operation(&state, move || {
+    let stats = run_db_operation(&state, move |db| {
         let _span = tracing::info_span!("db_get_stats").entered();
-        let db = Database::open_readonly(&db_path)?;
         queries::get_stats(db.connection())
     })
     .await?;
@@ -613,15 +623,19 @@ pub async fn get_stats(
 #[instrument(skip(state))]
 pub async fn health_check(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
     let db_path = state.db_path.clone();
+    let db_pool = Arc::clone(&state.db_pool);
+    let max_connections = state.max_db_connections;
 
     // Health check uses a shorter timeout and doesn't require a semaphore permit
     // to ensure it can respond even under heavy load
     let index_commit = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         tokio::task::spawn_blocking(move || {
-            Database::open_readonly(&db_path)
-                .ok()
-                .and_then(|db| db.get_meta("last_indexed_commit").ok().flatten())
+            AppState::with_pooled_db(&db_path, &db_pool, max_connections, |db| {
+                db.get_meta("last_indexed_commit")
+            })
+            .ok()
+            .flatten()
         }),
     )
     .await

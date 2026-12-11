@@ -3,6 +3,7 @@
 
 # Nix build output
 /result
+/result-*
 
 # Publish output
 /publish/
@@ -52,9 +53,7 @@ frontend/node_modules/
 # `tw` devshell command after editing tailwind.src.css. Same reason for
 # committing frontend/package-lock.json (so regeneration is deterministic).
 
-# Added by cargo
-
-/target
+# Python bytecode
 __pycache__/
 
 # Playwright MCP artifacts + ad-hoc screenshots from browser testing

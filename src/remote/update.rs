@@ -101,6 +101,7 @@ pub enum UpdateStatus {
 }
 
 /// Check for available updates by comparing local index with remote manifest.
+#[allow(dead_code)]
 pub fn check_for_updates<P: AsRef<Path>>(
     db_path: P,
     manifest_url: Option<&str>,
@@ -109,9 +110,28 @@ pub fn check_for_updates<P: AsRef<Path>>(
     public_key: Option<&str>,
     timeout_secs: Option<u64>,
 ) -> Result<UpdateStatus> {
+    let (status, _manifest) = check_for_updates_with_manifest(
+        db_path,
+        manifest_url,
+        show_progress,
+        skip_verify,
+        public_key,
+        timeout_secs,
+    )?;
+    Ok(status)
+}
+
+fn check_for_updates_with_manifest<P: AsRef<Path>>(
+    db_path: P,
+    manifest_url: Option<&str>,
+    show_progress: bool,
+    skip_verify: bool,
+    public_key: Option<&str>,
+    timeout_secs: Option<u64>,
+) -> Result<(UpdateStatus, Manifest)> {
     let manifest_url = manifest_url.unwrap_or(DEFAULT_MANIFEST_URL);
 
-    // Fetch the manifest
+    // Fetch the manifest once and return it so callers can reuse it without re-fetching.
     let manifest = fetch_manifest(
         manifest_url,
         show_progress,
@@ -126,41 +146,44 @@ pub fn check_for_updates<P: AsRef<Path>>(
     // Check if local index exists
     let db_path = db_path.as_ref();
     if !db_path.exists() {
-        return Ok(UpdateStatus::NoLocalIndex {
+        let status = UpdateStatus::NoLocalIndex {
             size_bytes: manifest.full_index.size_bytes,
-        });
+        };
+        return Ok((status, manifest));
     }
 
     // Open local database and get last indexed commit
     let db = Database::open_readonly(db_path)?;
     let local_commit = db.get_meta("last_indexed_commit")?;
 
-    match local_commit {
-        Some(commit) if commit == manifest.latest_commit => Ok(UpdateStatus::UpToDate { commit }),
+    let status = match local_commit {
+        Some(commit) if commit == manifest.latest_commit => UpdateStatus::UpToDate { commit },
         Some(commit) => {
             // Check if a delta is available from our commit
             if let Some(delta) = manifest.find_delta(&commit) {
-                Ok(UpdateStatus::DeltaAvailable {
+                UpdateStatus::DeltaAvailable {
                     from_commit: commit,
                     to_commit: delta.to_commit.clone(),
                     size_bytes: delta.size_bytes,
-                })
+                }
             } else {
                 // No delta available, need full download
-                Ok(UpdateStatus::FullDownloadNeeded {
-                    commit: manifest.latest_commit,
+                UpdateStatus::FullDownloadNeeded {
+                    commit: manifest.latest_commit.clone(),
                     size_bytes: manifest.full_index.size_bytes,
-                })
+                }
             }
         }
         None => {
             // No last_indexed_commit, treat as needing full download
-            Ok(UpdateStatus::FullDownloadNeeded {
-                commit: manifest.latest_commit,
+            UpdateStatus::FullDownloadNeeded {
+                commit: manifest.latest_commit.clone(),
                 size_bytes: manifest.full_index.size_bytes,
-            })
+            }
         }
-    }
+    };
+
+    Ok((status, manifest))
 }
 
 /// Fetch, verify, and parse the remote manifest.
@@ -205,7 +228,7 @@ fn fetch_manifest(
                 let signature = sig_response.text()?;
 
                 // Verify signature using custom or embedded public key
-                if let Some(key) = public_key {
+                let manifest = if let Some(key) = public_key {
                     // Resolve key: could be raw key or path to .pub file
                     let key_content = resolve_public_key(key)?;
                     crate::remote::manifest::verify_manifest_signature_with_key(
@@ -213,13 +236,12 @@ fn fetch_manifest(
                         &signature,
                         &key_content,
                     )?;
+                    serde_json::from_str::<Manifest>(&manifest_json)?
                 } else {
-                    // Use embedded public key
-                    Manifest::parse_and_verify(&manifest_json, &signature)?;
-                }
+                    // Use embedded public key (verifies and parses in one pass)
+                    Manifest::parse_and_verify(&manifest_json, &signature)?
+                };
 
-                // Signature valid, return parsed manifest
-                let manifest: Manifest = serde_json::from_str(&manifest_json)?;
                 if manifest.version > 2 {
                     return Err(NxvError::InvalidManifestVersion(manifest.version));
                 }
@@ -253,6 +275,7 @@ fn fetch_manifest(
 }
 
 /// Apply a full index update.
+#[allow(dead_code)]
 pub fn apply_full_update<P: AsRef<Path>>(
     manifest_url: Option<&str>,
     db_path: P,
@@ -299,22 +322,28 @@ fn apply_full_update_with_manifest<P: AsRef<Path>>(
         show_progress,
     )?;
 
-    // Download bloom filter (sibling to database file)
+    // Download bloom filter (sibling to database file). If this fails after
+    // replacing index.db, remove any stale bloom filter so exact lookups fall
+    // back to SQLite instead of returning false negatives.
     if show_progress {
         eprintln!("Downloading bloom filter...");
     }
     let bloom_path = paths::get_bloom_path_for_db(db_path);
-    download_file(
+    if let Err(err) = download_file(
         &manifest.bloom_filter.url,
         &bloom_path,
         &manifest.bloom_filter.sha256,
         show_progress,
-    )?;
+    ) {
+        let _ = std::fs::remove_file(&bloom_path);
+        return Err(err);
+    }
 
     Ok(())
 }
 
 /// Apply a delta update.
+#[allow(dead_code)]
 pub fn apply_delta_update<P: AsRef<Path>>(
     manifest_url: Option<&str>,
     db_path: P,
@@ -324,8 +353,6 @@ pub fn apply_delta_update<P: AsRef<Path>>(
     public_key: Option<&str>,
     timeout_secs: Option<u64>,
 ) -> Result<()> {
-    use crate::db::import::import_delta_sql;
-
     let manifest_url = manifest_url.unwrap_or(DEFAULT_MANIFEST_URL);
     let manifest = fetch_manifest(
         manifest_url,
@@ -335,8 +362,19 @@ pub fn apply_delta_update<P: AsRef<Path>>(
         timeout_secs,
     )?;
 
+    apply_delta_update_with_manifest(&manifest, db_path, from_commit, show_progress)
+}
+
+fn apply_delta_update_with_manifest<P: AsRef<Path>>(
+    manifest: &Manifest,
+    db_path: P,
+    from_commit: &str,
+    show_progress: bool,
+) -> Result<()> {
+    use crate::db::import::import_delta_sql;
+
     // Check compatibility before downloading anything
-    check_manifest_compatibility(&manifest)?;
+    check_manifest_compatibility(manifest)?;
 
     let delta = manifest.find_delta(from_commit).ok_or_else(|| {
         NxvError::NetworkMessage(format!("No delta available from commit {}", from_commit))
@@ -368,17 +406,21 @@ pub fn apply_delta_update<P: AsRef<Path>>(
     db.refresh_stats_cache()?;
     db.checkpoint()?;
 
-    // Also update the bloom filter (sibling to database file)
+    // Also update the bloom filter (sibling to database file). Remove any stale
+    // bloom filter if downloading the replacement fails.
     if show_progress {
         eprintln!("Downloading bloom filter...");
     }
     let bloom_path = paths::get_bloom_path_for_db(db_path);
-    download_file(
+    if let Err(err) = download_file(
         &manifest.bloom_filter.url,
         &bloom_path,
         &manifest.bloom_filter.sha256,
         show_progress,
-    )?;
+    ) {
+        let _ = std::fs::remove_file(&bloom_path);
+        return Err(err);
+    }
 
     Ok(())
 }
@@ -419,7 +461,7 @@ pub fn perform_update<P: AsRef<Path>>(
         });
     }
 
-    let status = check_for_updates(
+    let (status, manifest) = check_for_updates_with_manifest(
         db_path,
         manifest_url,
         show_progress,
@@ -433,25 +475,10 @@ pub fn perform_update<P: AsRef<Path>>(
         // user (printing it here too produced a duplicate line).
         UpdateStatus::UpToDate { .. } => {}
         UpdateStatus::NoLocalIndex { .. } | UpdateStatus::FullDownloadNeeded { .. } => {
-            apply_full_update(
-                manifest_url,
-                db_path,
-                show_progress,
-                skip_verify,
-                public_key,
-                timeout_secs,
-            )?;
+            apply_full_update_with_manifest(&manifest, db_path, show_progress)?;
         }
         UpdateStatus::DeltaAvailable { from_commit, .. } => {
-            apply_delta_update(
-                manifest_url,
-                db_path,
-                from_commit,
-                show_progress,
-                skip_verify,
-                public_key,
-                timeout_secs,
-            )?;
+            apply_delta_update_with_manifest(&manifest, db_path, from_commit, show_progress)?;
         }
     }
 

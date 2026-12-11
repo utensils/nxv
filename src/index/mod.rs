@@ -121,11 +121,26 @@ pub fn run_index(cli: &Cli, args: &IndexArgs) -> Result<()> {
 
     // ── Plan ────────────────────────────────────────────────────────────
     if args.full {
-        let reset = db.connection().execute(
-            "UPDATE releases SET status = 'pending', attempts = 0, error = NULL \
-             WHERE status IN ('ingested', 'failed', 'skipped')",
-            [],
-        )?;
+        let mut reset: usize = 0;
+        for ch in &channels {
+            let mut sql = String::from(
+                "UPDATE releases SET status = 'pending', attempts = 0, error = NULL \
+                 WHERE channel = ?1 AND status IN ('ingested', 'failed', 'skipped')",
+            );
+            let mut params: Vec<rusqlite::types::Value> =
+                vec![rusqlite::types::Value::Text(ch.name.clone())];
+            if let Some(s) = since {
+                params.push(rusqlite::types::Value::Integer(s.timestamp()));
+                sql.push_str(&format!(" AND release_date >= ?{}", params.len()));
+            }
+            if let Some(u) = until {
+                params.push(rusqlite::types::Value::Integer(u.timestamp()));
+                sql.push_str(&format!(" AND release_date <= ?{}", params.len()));
+            }
+            reset += db
+                .connection()
+                .execute(&sql, rusqlite::params_from_iter(params))?;
+        }
         if reset > 0 {
             progress(&format!("--full: re-queued {reset} known releases"));
         }
@@ -307,6 +322,46 @@ fn parse_date_arg(value: Option<&str>, flag: &str) -> Result<Option<DateTime<Utc
 /// nix-env era may turn out to have packages.json — see [`fetch_release`]).
 type FetchResult = (usize, Result<(Vec<SnapshotEntry>, ReleaseSource)>);
 
+/// Borrowable lookup trait so `Aggregator` can probe `HashMap<(String, String), _>`
+/// with `(&str, &str)` without cloning both strings on every cache hit.
+trait PairKey {
+    fn pair(&self) -> (&str, &str);
+}
+
+impl PairKey for (String, String) {
+    fn pair(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl PairKey for (&str, &str) {
+    fn pair(&self) -> (&str, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl std::hash::Hash for dyn PairKey + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let (a, b) = self.pair();
+        a.hash(state);
+        b.hash(state);
+    }
+}
+
+impl PartialEq for dyn PairKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.pair() == other.pair()
+    }
+}
+
+impl Eq for dyn PairKey + '_ {}
+
+impl<'a> std::borrow::Borrow<dyn PairKey + 'a> for (String, String) {
+    fn borrow(&self) -> &(dyn PairKey + 'a) {
+        self
+    }
+}
+
 /// Multi-release aggregator: merges K consecutive gated snapshots so row
 /// writes are O(distinct pairs), not O(alive attrs × releases) — measured
 /// churn is ~63 new pairs per advance vs ~144k alive rows.
@@ -320,8 +375,8 @@ impl Aggregator {
     fn add_release(&mut self, release: &ReleaseRecord, entries: Vec<SnapshotEntry>) {
         let attr_count = entries.len() as i64;
         for entry in entries {
-            let key = (entry.attribute_path.clone(), entry.version.clone());
-            match self.pairs.get_mut(&key) {
+            let probe: (&str, &str) = (&entry.attribute_path, &entry.version);
+            match self.pairs.get_mut(&probe as &dyn PairKey) {
                 Some(existing) => {
                     // Widen bounds; metadata follows the newest observation.
                     if release.release_date < existing.first_commit_date {
@@ -344,6 +399,7 @@ impl Aggregator {
                     }
                 }
                 None => {
+                    let key = (entry.attribute_path.clone(), entry.version.clone());
                     self.pairs.insert(
                         key,
                         PackageVersion {
@@ -688,14 +744,28 @@ fn run_head_eval(
         head.committed_at,
         ReleaseSource::HeadEval,
     )? {
-        progress(&format!("head-eval: {release_name} already ingested"));
-        return Ok(());
+        let existing_status: Option<String> = db
+            .connection()
+            .query_row(
+                "SELECT status FROM releases WHERE channel = 'master' AND release_name = ?1",
+                [&release_name],
+                |row| row.get(0),
+            )
+            .ok();
+        if existing_status.as_deref() == Some("ingested") {
+            progress(&format!("head-eval: {release_name} already ingested"));
+            return Ok(());
+        }
+        progress(&format!(
+            "head-eval: retrying previously {} {release_name}",
+            existing_status.as_deref().unwrap_or("recorded")
+        ));
     }
 
     let release = db
-        .release_worklist(false)?
+        .release_worklist(true)?
         .into_iter()
-        .find(|r| r.release_name == release_name)
+        .find(|r| r.channel == "master" && r.release_name == release_name)
         .ok_or_else(|| NxvError::Config("head-eval release vanished from ledger".to_string()))?;
 
     db.mark_release_attempt(release.id)?;

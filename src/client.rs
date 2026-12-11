@@ -82,11 +82,15 @@ impl ApiClient {
     ///
     /// Returns `Ok(ApiClient)` on success, or `Err(NxvError::Network)` if building the HTTP client fails.
     #[cfg(test)]
+    fn parse_timeout_value(raw: Option<&str>) -> u64 {
+        raw.and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_TIMEOUT_SECS)
+    }
+
+    #[cfg(test)]
     pub fn new(base_url: impl Into<String>) -> Result<Self> {
-        let timeout_secs = std::env::var("NXV_API_TIMEOUT")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(DEFAULT_TIMEOUT_SECS);
+        let env_val = std::env::var("NXV_API_TIMEOUT").ok();
+        let timeout_secs = Self::parse_timeout_value(env_val.as_deref());
         Self::new_with_timeout(base_url, timeout_secs)
     }
 
@@ -132,21 +136,31 @@ impl ApiClient {
     /// assert!(result.data.iter().any(|p| p.name.contains("serde")));
     /// ```
     pub fn search(&self, opts: &SearchOptions) -> Result<SearchResult> {
-        let mut url = format!(
-            "{}/api/v1/search?q={}",
-            self.base_url,
-            urlencoding::encode(&opts.query)
-        );
+        let mut url = if opts.desc {
+            format!(
+                "{}/api/v1/search/description?q={}",
+                self.base_url,
+                urlencoding::encode(&opts.query)
+            )
+        } else {
+            let mut url = format!(
+                "{}/api/v1/search?q={}",
+                self.base_url,
+                urlencoding::encode(&opts.query)
+            );
 
-        if let Some(ref version) = opts.version {
-            url.push_str(&format!("&version={}", urlencoding::encode(version)));
-        }
-        if opts.exact {
-            url.push_str("&exact=true");
-        }
-        if opts.all_depths {
-            url.push_str("&all_depths=true");
-        }
+            if let Some(ref version) = opts.version {
+                url.push_str(&format!("&version={}", urlencoding::encode(version)));
+            }
+            if opts.exact {
+                url.push_str("&exact=true");
+            }
+            if opts.all_depths {
+                url.push_str("&all_depths=true");
+            }
+            url
+        };
+
         if let Some(ref license) = opts.license {
             url.push_str(&format!("&license={}", urlencoding::encode(license)));
         }
@@ -167,8 +181,11 @@ impl ApiClient {
         if opts.reverse {
             url.push_str("&reverse=true");
         }
+
         if opts.limit > 0 {
             url.push_str(&format!("&limit={}", opts.limit));
+        } else {
+            url.push_str("&limit=0");
         }
         if opts.offset > 0 {
             url.push_str(&format!("&offset={}", opts.offset));
@@ -549,13 +566,15 @@ mod urlencoding {
     /// assert_eq!(urlencoding::encode("~safe~"), "~safe~");
     /// ```
     pub fn encode(s: &str) -> String {
-        let mut result = String::with_capacity(s.len() * 3);
+        use std::fmt::Write;
+        let mut result = String::with_capacity(s.len());
+        let mut buf = [0u8; 4];
         for c in s.chars() {
             match c {
                 'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' | '~' => result.push(c),
                 _ => {
-                    for b in c.to_string().as_bytes() {
-                        result.push_str(&format!("%{:02X}", b));
+                    for b in c.encode_utf8(&mut buf).as_bytes() {
+                        let _ = write!(result, "%{:02X}", b);
                     }
                 }
             }
@@ -617,7 +636,6 @@ mod tests {
 
     mod api_client_tests {
         use super::*;
-        use serial_test::serial;
 
         #[test]
         fn test_new_trims_trailing_slash() {
@@ -698,24 +716,63 @@ mod tests {
         }
 
         #[test]
-        #[serial(env)]
         fn test_timeout_env_var_invalid_ignored() {
-            // Invalid values should fall back to default
-            // SAFETY: Test isolation via #[serial(env)] ensures no concurrent access
-            unsafe { std::env::set_var("NXV_API_TIMEOUT", "not_a_number") };
-            let client = ApiClient::new("https://example.com").unwrap();
-            assert!(!client.base_url.is_empty()); // Client created successfully
-            unsafe { std::env::remove_var("NXV_API_TIMEOUT") };
+            assert_eq!(
+                ApiClient::parse_timeout_value(Some("not_a_number")),
+                DEFAULT_TIMEOUT_SECS
+            );
+            assert_eq!(ApiClient::parse_timeout_value(None), DEFAULT_TIMEOUT_SECS);
+            let client = ApiClient::new_with_timeout(
+                "https://example.com",
+                ApiClient::parse_timeout_value(Some("not_a_number")),
+            )
+            .unwrap();
+            assert!(!client.base_url.is_empty());
         }
 
         #[test]
-        #[serial(env)]
         fn test_timeout_env_var_valid() {
-            // SAFETY: Test isolation via #[serial(env)] ensures no concurrent access
-            unsafe { std::env::set_var("NXV_API_TIMEOUT", "60") };
-            let client = ApiClient::new("https://example.com").unwrap();
-            assert!(!client.base_url.is_empty()); // Client created successfully
-            unsafe { std::env::remove_var("NXV_API_TIMEOUT") };
+            assert_eq!(ApiClient::parse_timeout_value(Some("60")), 60);
+            let client = ApiClient::new_with_timeout(
+                "https://example.com",
+                ApiClient::parse_timeout_value(Some("60")),
+            )
+            .unwrap();
+            assert!(!client.base_url.is_empty());
+        }
+
+        #[test]
+        fn test_search_routes_desc_to_description_endpoint() {
+            let mut server = mockito::Server::new();
+            let mock = server
+                .mock("GET", "/api/v1/search/description")
+                .match_query(mockito::Matcher::AllOf(vec![
+                    mockito::Matcher::UrlEncoded("q".into(), "fast parser".into()),
+                    mockito::Matcher::UrlEncoded("license".into(), "MIT".into()),
+                    mockito::Matcher::UrlEncoded("sort".into(), "version".into()),
+                    mockito::Matcher::UrlEncoded("reverse".into(), "true".into()),
+                    mockito::Matcher::UrlEncoded("limit".into(), "10".into()),
+                ]))
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(
+                    r#"{"data":[],"meta":{"total":0,"limit":10,"offset":0,"has_more":false}}"#,
+                )
+                .create();
+
+            let client = ApiClient::new(server.url()).unwrap();
+            let opts = SearchOptions {
+                query: "fast parser".to_string(),
+                desc: true,
+                license: Some("MIT".to_string()),
+                sort: SortOrder::Version,
+                reverse: true,
+                limit: 10,
+                ..Default::default()
+            };
+            let result = client.search(&opts).unwrap();
+            assert_eq!(result.total, 0);
+            mock.assert();
         }
     }
 }

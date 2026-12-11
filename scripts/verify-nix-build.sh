@@ -9,8 +9,7 @@ echo "    This archives HEAD and builds inside nixos/nix"
 
 git archive HEAD | docker run --rm -i nixos/nix sh -c "
     mkdir /app && cd /app && tar x &&
-    nix build --extra-experimental-features 'nix-command flakes' \
-        --override-input nixpkgs github:NixOS/nixpkgs/nixos-unstable . -L
+    nix build --extra-experimental-features 'nix-command flakes' . -L
 "
 
 echo "==> Isolated nix build successful!"

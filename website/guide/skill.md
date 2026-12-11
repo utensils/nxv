@@ -144,8 +144,8 @@ nxv run python 2.7
 nxv run python 3.11 --with nodejs@20 --with jq
 ```
 
-`run` resolves every query first, prefers an exact attribute before falling
-back to deterministic search relevance, and launches one pinned shell. It also
+`run` resolves every query first, prefers an exact attribute before falling back
+to deterministic search relevance, and launches one pinned shell. It also
 handles pre-flake revisions and known insecure packages using the appropriate
 Nix invocation. On Apple Silicon, pre-flake shells use `x86_64-darwin` and
 require Rosetta.
@@ -154,15 +154,15 @@ Example agent pattern — generate a `nix shell` invocation for a specific versi
 directly from the public API:
 
 ```bash
-curl -s "https://nxv.urandom.io/api/v1/packages/python/versions/2.7.18/first" | \
-  jq -r '.data | "nix shell nixpkgs/\(.first_commit_hash | .[0:7])#\(.attribute_path)"'
+curl -s "https://nxv.urandom.io/api/v1/packages/python311/versions/3.11.4/last" | \
+  jq -r '.data | "nix shell nixpkgs/\(.last_commit_hash)#\(.attribute_path)"'
 ```
 
 Or via the CLI against any backend:
 
 ```bash
 nxv search nodejs-15_x 15 --exact --format json | \
-  jq -r '.[0] | "nix shell nixpkgs/\(.first_commit_hash | .[0:7])#\(.attribute_path)"'
+  jq -r '.[0] | "nix shell nixpkgs/\(.last_commit_hash)#\(.attribute_path)"'
 ```
 
 For old nixpkgs commits, modern Nix may reject a retired flake `edition`, and

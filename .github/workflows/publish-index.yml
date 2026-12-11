@@ -227,6 +227,37 @@ jobs:
             exit 1
           fi
 
+          # Prune superseded immutable assets so index-latest stays well under
+          # GitHub's 1,000-asset-per-release limit while keeping the latest 3
+          # published pairs intact for in-flight downloads.
+          echo "Pruning superseded immutable assets (keeping latest 3 runs)..."
+          keep_prefixes="$(
+            gh release view "$INDEX_RELEASE_TAG" --json assets --jq '.assets[].name' \
+              | grep -E '^index-[0-9]+-[0-9]+-(index\.db\.zst|bloom\.bin)$' \
+              | sed -E 's/^(index-[0-9]+-[0-9]+-).*/\1/' \
+              | sort -u -t- -k2,2nr -k3,3nr \
+              | head -n 3 \
+              || true
+          )"
+          keep_prefixes="$(printf '%s\n%s\n' "$INDEX_ASSET_PREFIX" "$keep_prefixes" | sort -u | grep -v '^$')"
+          pruned=0
+          while IFS= read -r asset; do
+            [ -z "$asset" ] && continue
+            prefix="$(printf '%s' "$asset" | sed -E 's/^(index-[0-9]+-[0-9]+-).*/\1/')"
+            if printf '%s\n' "$keep_prefixes" | grep -Fxq "$prefix"; then
+              continue
+            fi
+            if gh release delete-asset "$INDEX_RELEASE_TAG" "$asset" --yes; then
+              pruned=$((pruned + 1))
+            else
+              echo "::warning::Failed to delete old asset ${asset}"
+            fi
+          done < <(
+            gh release view "$INDEX_RELEASE_TAG" --json assets --jq '.assets[].name' \
+              | grep -E '^index-[0-9]+-[0-9]+-(index\.db\.zst|bloom\.bin)$' || true
+          )
+          echo "Pruned ${pruned} superseded assets."
+
       # AFTER publishing: turn anomalies into a red workflow run so they
       # page the operator. Failed releases stay in the (published) ledger
       # with retry/backoff state; head-lag breaches and gate failures must

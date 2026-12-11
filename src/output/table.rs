@@ -48,24 +48,33 @@ pub fn print_table(results: &[PackageVersion], options: TableOptions) {
     for pkg in results {
         let date = pkg.last_commit_date.format("%Y-%m-%d").to_string();
         let description = pkg.description.as_deref().unwrap_or("-");
+        let insecure = pkg.is_insecure();
 
         // Add warning indicator for insecure packages
-        let version_display = if pkg.is_insecure() {
+        let version_display = if insecure {
             format!("{} ⚠", pkg.version)
         } else {
             pkg.version.clone()
         };
 
-        let mut row = vec![
-            Cell::new(&pkg.attribute_path).fg(Color::Cyan),
-            Cell::new(&version_display).fg(if pkg.is_insecure() {
-                Color::Red
+        let styled = |text: &str, color: Color| {
+            let cell = Cell::new(text);
+            if options.no_color {
+                cell
             } else {
-                Color::Green
-            }),
-            Cell::new(&pkg.last_commit_hash).fg(Color::Yellow),
-            Cell::new(&date).fg(Color::White),
-            Cell::new(description).fg(Color::White),
+                cell.fg(color)
+            }
+        };
+
+        let mut row = vec![
+            styled(&pkg.attribute_path, Color::Cyan),
+            styled(
+                &version_display,
+                if insecure { Color::Red } else { Color::Green },
+            ),
+            styled(&pkg.last_commit_hash, Color::Yellow),
+            styled(&date, Color::White),
+            styled(description, Color::White),
         ];
 
         if options.show_platforms {
@@ -117,6 +126,7 @@ mod tests {
             TableOptions {
                 show_platforms: true,
                 ascii: false,
+                no_color: false,
             },
         );
         print_table(
@@ -124,6 +134,7 @@ mod tests {
             TableOptions {
                 show_platforms: false,
                 ascii: true,
+                no_color: true,
             },
         );
     }

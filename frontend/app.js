@@ -190,9 +190,25 @@
     // GitHub's API, which 422s on abbreviated SHAs that are ambiguous in
     // nixpkgs' ~1M-commit history (issue #21).
     const ref = isLegacy ? r.hash || r.lastHash : r.lastHash || r.hash;
+    const expr = `(import (builtins.fetchTarball "https://github.com/NixOS/nixpkgs/archive/${ref}.tar.gz") {}).${attrForCmd(r.attr).printable}`;
     return isLegacy
-      ? `${insecurePrefix}nix-shell -p '(import (builtins.fetchTarball "https://github.com/NixOS/nixpkgs/archive/${ref}.tar.gz") {}).${attrForCmd(r.attr).printable}'`
+      ? `${insecurePrefix}nix-shell -p '${expr.replace(/'/g, "'\\''")}'`
       : `${insecurePrefix}nix shell${impure} ${flakeRef(ref, r.attr)}`;
+  }
+
+  function buildRunCmd(r) {
+    const isLegacy = r.legacy || predatesFlakes(r.last);
+    const insecurePrefix = r.insecure ? 'NIXPKGS_ALLOW_INSECURE=1 ' : '';
+    const impure = r.insecure ? ' --impure' : '';
+    const ref = isLegacy ? r.hash || r.lastHash : r.lastHash || r.hash;
+    if (isLegacy) {
+      const expr = `(import (builtins.fetchTarball "https://github.com/NixOS/nixpkgs/archive/${ref}.tar.gz") {}).${attrForCmd(r.attr).printable}`;
+      const runTarget = /^[A-Za-z0-9_.\-/#]+$/.test(r.attr)
+        ? r.attr
+        : `'${String(r.attr).replace(/'/g, "'\\''")}'`;
+      return `${insecurePrefix}nix-shell -p '${expr.replace(/'/g, "'\\''")}' --run ${runTarget}`;
+    }
+    return `${insecurePrefix}nix run${impure} ${flakeRef(ref, r.attr)}`;
   }
 
   // ---------- URL state (refresh-safe, shareable) ----------
@@ -240,8 +256,16 @@
   // ---------- query parsing ----------
   function parseQuery(q) {
     const m = q.trim().match(/^(.+?)\s+(v?\d[\d.]*[\w.-]*)$/i);
-    if (m && !m[1].match(/\d$/)) return { pkg: m[1].trim(), ver: m[2].replace(/^v/i, '') };
+    if (m) return { pkg: m[1].trim(), ver: m[2].replace(/^v/i, '') };
     return { pkg: q.trim(), ver: null };
+  }
+
+  function reconcileAllDepths() {
+    const ver = STATE.filters.version || parseQuery(STATE.query).ver;
+    if (STATE.filters.allDepths && (!ver || STATE.filters.exact)) {
+      STATE.filters.allDepths = false;
+      renderFilterChips();
+    }
   }
 
   // ---------- filter chips ----------
@@ -274,11 +298,11 @@
     $$('.chip[data-filter]').forEach((el) => {
       const k = el.dataset.filter;
       if (k === 'include-insecure') {
-        el.innerHTML = `include insecure: <span class="ml-1 text-[var(--color-fog-0)]">${labels[k]()}</span>`;
+        el.innerHTML = `include insecure: <span class="ml-1 text-[var(--color-fog-0)]">${escapeHtml(labels[k]())}</span>`;
         el.classList.toggle('active', STATE.filters.includeInsecure);
       } else {
         const label = el.textContent.split(':')[0].trim();
-        el.innerHTML = `${label}: <span class="ml-1 text-[var(--color-fog-0)]">${labels[k]()}</span>`;
+        el.innerHTML = `${escapeHtml(label)}: <span class="ml-1 text-[var(--color-fog-0)]">${escapeHtml(labels[k]())}</span>`;
         const stateKey = k === 'all-depths' ? 'allDepths' : k;
         const v = STATE.filters[stateKey];
         const isActive = k === 'exact' ? STATE.filters.exact : k === 'all-depths' ? STATE.filters.allDepths : k === 'sort' ? v !== 'relevance' : !!v;
@@ -288,12 +312,11 @@
   }
 
   // ---------- search ----------
-  // The /api/v1/search endpoint paginates server-side but has no params for
-  // `arch` or an insecure toggle, so when those client-only filters are
-  // active we fetch a large window and paginate the filtered list ourselves.
-  // This keeps the count and the prev/next controls consistent with what the
-  // user actually sees.
-  const CLIENT_FILTER_LIMIT = 500;
+  // The /api/v1/search endpoint paginates server-side (capped at MAX_LIMIT=100)
+  // and has no params for `arch` or an insecure toggle, so when those
+  // client-only filters are active we fetch a full server-cap window and
+  // paginate the filtered list ourselves.
+  const CLIENT_FILTER_LIMIT = 100;
 
   function clientFilterActive() {
     return !!STATE.filters.arch || !STATE.filters.includeInsecure;
@@ -303,7 +326,7 @@
     const parsed = parseQuery(STATE.query);
     const pkg = parsed.pkg;
     const params = new URLSearchParams();
-    // API requires q — use " " as no-op to fetch top rows
+    // API requires q — send empty string when no package name is typed
     params.set('q', pkg || '');
     const ver = STATE.filters.version || parsed.ver || '';
     if (ver) params.set('version', ver);
@@ -322,6 +345,7 @@
   }
 
   async function runSearch(opts = {}) {
+    reconcileAllDepths();
     if (opts.resetPage !== false) STATE.page = 1;
     syncUrl();
     const seq = ++STATE.reqSeq;
@@ -369,9 +393,10 @@
         const end = start + STATE.pageSize;
         rows = filtered.slice(start, end);
         hasMore = end < filtered.length;
-        // the server capped us at CLIENT_FILTER_LIMIT rows; if it says there's
+        // the server capped us at its response limit; if it says there's
         // more unfiltered data available, our filtered total is a lower bound
-        truncated = !!serverMeta.has_more && items.length >= CLIENT_FILTER_LIMIT;
+        const effectiveLimit = serverMeta.limit || CLIENT_FILTER_LIMIT;
+        truncated = !!serverMeta.has_more && items.length >= effectiveLimit;
       } else {
         rows = filtered;
         total = serverMeta.total;
@@ -534,8 +559,6 @@
         const r = rowByAttrVer.get(key);
         if (!r) return;
         if (action === 'copy-flake') copy(buildFlakeCmd(r));
-        else if (action === 'copy-run')
-          copy(`nix run ${flakeRef(r.lastHash || r.hash, r.attr)}`);
         else if (action === 'history') openDrawer(r);
       });
     });
@@ -557,8 +580,7 @@
         const r = cardByAttrVer.get(key);
         if (!r) return;
         if (action === 'copy-flake') copy(buildFlakeCmd(r));
-        else if (action === 'copy-run')
-          copy(`nix run ${flakeRef(r.lastHash || r.hash, r.attr)}`);
+        else if (action === 'copy-run') copy(buildRunCmd(r));
         else if (action === 'history') openDrawer(r);
       });
     });
@@ -566,6 +588,14 @@
       el.addEventListener('click', () => {
         const r = cardByAttrVer.get(el.dataset.row);
         if (r) openDrawer(r);
+      });
+      el.addEventListener('keydown', (ev) => {
+        if (ev.target !== el) return;
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          const r = cardByAttrVer.get(el.dataset.row);
+          if (r) openDrawer(r);
+        }
       });
     });
   }
@@ -575,7 +605,7 @@
     if (r.insecure) {
       const title = escapeHtml(r.insecure.join(' · '));
       flags.push(
-        `<span class="chip danger" title="${title}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg>insecure</span>`
+        `<span class="chip danger" title="${title}"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg>insecure</span>`
       );
     }
     if (r.legacy) flags.push(`<span class="chip warn">pre-flakes</span>`);
@@ -623,19 +653,19 @@
         <dl class="card-meta mono">
           <div><dt>first</dt><dd class="tabular-nums">${firstSeen}</dd></div>
           <div><dt>last</dt><dd class="tabular-nums">${lastSeen}</dd></div>
-          <div><dt>rev</dt><dd class="tabular-nums">#${shortHash(r.hash || r.lastHash)}</dd></div>
+          <div><dt>rev</dt><dd class="tabular-nums">#${escapeHtml(shortHash(r.hash || r.lastHash))}</dd></div>
         </dl>
         <footer class="card-actions">
           <button class="card-action" data-action="copy-flake" data-key="${escapeHtml(key)}" title="copy flake ref" aria-label="copy flake ref">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             <span>flake</span>
           </button>
           <button class="card-action" data-action="copy-run" data-key="${escapeHtml(key)}" title="copy nix run ref" aria-label="copy nix run ref">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
             <span>run</span>
           </button>
           <button class="card-action" data-action="history" data-key="${escapeHtml(key)}" title="version history" aria-label="version history">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             <span>history</span>
           </button>
         </footer>
@@ -652,7 +682,7 @@
     if (r.insecure) {
       const title = escapeHtml(r.insecure.join(' · '));
       flags.push(
-        `<span class="chip danger" title="${title}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg>insecure</span>`
+        `<span class="chip danger" title="${title}"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg>insecure</span>`
       );
     }
     if (isLegacy) flags.push(`<span class="chip warn">pre-flakes</span>`);
@@ -684,7 +714,7 @@
         : 'card-ver--brand';
 
     return `
-      <div data-row="${escapeHtml(key)}" class="group grid grid-cols-[minmax(180px,1.6fr)_100px_minmax(200px,2fr)_100px_150px] lg:grid-cols-[minmax(180px,1.6fr)_100px_minmax(200px,2fr)_100px_100px_150px] gap-4 items-center px-5 py-3.5 cursor-pointer transition-colors anim-in hover:bg-[var(--color-ink-1)]" style="animation-delay:${i * 12}ms; border-bottom: 1px solid var(--border-subtle);">
+      <div data-row="${escapeHtml(key)}" class="group grid grid-cols-[minmax(180px,1.6fr)_100px_100px_150px] md:grid-cols-[minmax(180px,1.6fr)_100px_minmax(200px,2fr)_100px_150px] lg:grid-cols-[minmax(180px,1.6fr)_100px_minmax(200px,2fr)_100px_100px_150px] gap-4 items-center px-5 py-3.5 cursor-pointer transition-colors anim-in hover:bg-[var(--color-ink-1)]" style="animation-delay:${i * 12}ms; border-bottom: 1px solid var(--border-subtle);">
         <div class="min-w-0">
           <div class="flex items-baseline gap-2 min-w-0">
             <span class="mono text-[13px] text-[var(--color-fog-0)] font-medium truncate">${nameHtml}</span>
@@ -693,7 +723,7 @@
           <div class="mono text-[11px] text-[var(--color-fog-4)] mt-1 flex items-center gap-1.5 min-w-0">
             <span class="truncate" style="max-width: 180px;">${licenseHtml}</span>
             <span class="text-[var(--color-ink-5)]" aria-hidden="true">·</span>
-            <span class="mono">#${shortHash(r.hash || r.lastHash)}</span>
+            <span class="mono">#${escapeHtml(shortHash(r.hash || r.lastHash))}</span>
           </div>
         </div>
         <div class="min-w-0">
@@ -709,11 +739,11 @@
         <div class="mono text-[12px] text-[var(--color-fog-3)] tabular-nums">${fmtDate(r.last)}</div>
         <div class="flex items-center justify-end gap-1.5">
           <button class="btn btn-ghost" data-action="copy-flake" data-key="${escapeHtml(key)}" title="copy flake ref">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             copy
           </button>
           <button class="btn btn-ghost" data-action="history" data-key="${escapeHtml(key)}" title="version history">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             log
           </button>
         </div>
@@ -767,6 +797,7 @@
     drawer.classList.remove('hidden');
     drawer.classList.add('flex');
     drawer.setAttribute('aria-hidden', 'false');
+    drawer.querySelector('[data-close]')?.focus();
     cache('drawerTitle').textContent = `${r.name} · ${r.attr}`;
     cache('drawerSub').innerHTML =
       `${escapeHtml(r.desc || '—')} <span class="text-[var(--color-ink-4)]">│</span> ${escapeHtml(r.license || '—')}`;
@@ -850,9 +881,7 @@
 
   async function fetchHistory(attr) {
     if (STATE.historyCache.has(attr)) return STATE.historyCache.get(attr);
-    const { json } = await api(
-      `${API_BASE}/packages/${encodeURIComponent(attr)}/history?limit=100`
-    );
+    const { json } = await api(`${API_BASE}/packages/${encodeURIComponent(attr)}/history`);
     const versions = (json.data || []).slice();
     STATE.historyCache.set(attr, versions);
     return versions;
@@ -1035,16 +1064,18 @@
     const lastDate = stats?.last_indexed_date ? fmtDate(stats.last_indexed_date) : '—';
     const commit = health?.index_commit || stats?.last_indexed_commit || '';
 
+    const fmtYearMonth = (d) => {
+      if (!d) return '—';
+      const parsed = new Date(d);
+      return Number.isNaN(parsed.getTime()) ? '—' : parsed.toISOString().slice(0, 7);
+    };
+
     const strip = document.getElementById('statusStrip');
     if (strip) {
-      const oldest = stats?.oldest_commit_date
-        ? new Date(stats.oldest_commit_date).toISOString().slice(0, 7)
-        : '—';
-      const newest = stats?.newest_commit_date
-        ? new Date(stats.newest_commit_date).toISOString().slice(0, 7)
-        : '—';
+      const oldest = fmtYearMonth(stats?.oldest_commit_date);
+      const newest = fmtYearMonth(stats?.newest_commit_date);
       strip.innerHTML = `
-        <span>index · <span class="text-[var(--color-fog-2)]">${lastDate}</span>${commit ? ` · commit <span class="text-[var(--color-fog-2)]">${shortHash(commit)}</span>` : ''}</span>
+        <span>index · <span class="text-[var(--color-fog-2)]">${escapeHtml(lastDate)}</span>${commit ? ` · commit <span class="text-[var(--color-fog-2)]">${escapeHtml(shortHash(commit))}</span>` : ''}</span>
         <span class="text-[var(--color-ink-5)]" aria-hidden="true">│</span>
         <span>nixpkgs · <span class="text-[var(--color-fog-2)]">${oldest} → ${newest}</span></span>
         <span class="flex-1"></span>
@@ -1060,8 +1091,8 @@
         : 'text-[var(--color-red-glow)]';
       mobileStrip.innerHTML = `
         <span><span class="${dotClass}" aria-hidden="true">●</span> ${operational ? 'api operational' : 'api unreachable'}</span>
-        <span>index · <span class="text-[var(--color-fog-3)]">${lastDate}</span></span>${commit ? `
-        <span>commit · <span class="text-[var(--color-fog-3)]">${shortHash(commit)}</span></span>` : ''}`;
+        <span>index · <span class="text-[var(--color-fog-3)]">${escapeHtml(lastDate)}</span></span>${commit ? `
+        <span>commit · <span class="text-[var(--color-fog-3)]">${escapeHtml(shortHash(commit))}</span></span>` : ''}`;
     }
 
     // version tag in the hero eyebrow line
@@ -1100,7 +1131,10 @@
       tile(fmtNum(s.unique_names), 'packages'),
       tile(fmtNum(s.unique_versions), 'versions'),
       tile(fmtNum(s.total_ranges), 'records'),
-      tile(s.last_indexed_commit ? '#' + shortHash(s.last_indexed_commit) : '—', 'latest'),
+      tile(
+        s.last_indexed_commit ? '#' + escapeHtml(shortHash(s.last_indexed_commit)) : '—',
+        'latest'
+      ),
       tile(histTxt, 'of history'),
     ].join('');
   }
@@ -1292,20 +1326,20 @@
       label: 'openapi spec',
       hint: '/openapi.json',
       action: () => {
-        window.open('/openapi.json', '_blank');
+        window.open('/openapi.json', '_blank', 'noopener,noreferrer');
       },
     },
     {
       cat: 'go',
       label: 'github',
       hint: 'source',
-      action: () => window.open('https://github.com/utensils/nxv', '_blank'),
+      action: () => window.open('https://github.com/utensils/nxv', '_blank', 'noopener,noreferrer'),
     },
     {
       cat: 'go',
       label: 'install guide',
       hint: 'docs',
-      action: () => window.open('https://utensils.io/nxv/', '_blank'),
+      action: () => window.open('https://utensils.io/nxv/', '_blank', 'noopener,noreferrer'),
     },
   ];
   let paletteIndex = 0;

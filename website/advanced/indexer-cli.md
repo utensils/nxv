@@ -22,26 +22,26 @@ nxv index [OPTIONS]
 
 ::: tip Verbose Logging
 
-Use global `-v` for debug logging (`nxv -v index ...`). The `-v` flag must come
-before the subcommand.
+Use global `-v` for info logging and `-vv` for debug logging
+(`nxv -vv index ...`). The `-v` flag must come before the subcommand.
 
 :::
 
 ### Options
 
-| Flag                   | Default     | Description                                                                     |
-| ---------------------- | ----------- | ------------------------------------------------------------------------------- |
-| `--channel <CHANNELS>` | see below   | Channels to ingest (repeatable or comma-separated)                              |
-| `--since <DATE>`       | -           | Only ingest releases dated on/after this date (YYYY-MM-DD)                      |
-| `--until <DATE>`       | -           | Only ingest releases dated on/before this date                                  |
-| `--jobs <N>`           | CPUs, max 4 | Parallel snapshot download/parse workers                                        |
-| `--strict`             | `false`     | Treat monitor warnings (count floors, sentinels, head lag) as fatal             |
-| `--report <PATH>`      | -           | Write the end-of-run coverage report as JSON to this path                       |
-| `--retry-failed`       | `false`     | Retry releases that were parked as failed/skipped                               |
+| Flag                   | Default     | Description                                                                                                                                                            |
+| ---------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--channel <CHANNELS>` | see below   | Channels to ingest (repeatable or comma-separated)                                                                                                                     |
+| `--since <DATE>`       | -           | Only ingest releases dated on/after this date (YYYY-MM-DD)                                                                                                             |
+| `--until <DATE>`       | -           | Only ingest releases dated on/before this date                                                                                                                         |
+| `--jobs <N>`           | CPUs, max 4 | Parallel snapshot download/parse workers                                                                                                                               |
+| `--strict`             | `false`     | Treat monitor warnings (count floors, sentinels, head lag) as fatal                                                                                                    |
+| `--report <PATH>`      | -           | Write the end-of-run coverage report as JSON to this path                                                                                                              |
+| `--retry-failed`       | `false`     | Retry releases that were parked as failed/skipped                                                                                                                      |
 | `--backfill-evals`     | `false`     | Also ingest the pre-2020-03-27 era via `nix-env` over `nixexprs.tar.xz`, and allow a `nix-env` fallback for any later release missing `packages.json.br` (needs `nix`) |
-| `--head-eval`          | `false`     | Evaluate nixpkgs master HEAD when channel observations lag (needs `nix`)        |
-| `--full`               | `false`     | Re-queue every known release instead of only new ones                           |
-| `--max-releases <N>`   | -           | Limit the number of releases ingested this run (for testing)                    |
+| `--head-eval`          | `false`     | Evaluate nixpkgs master HEAD when channel observations lag (needs `nix`)                                                                                               |
+| `--full`               | `false`     | Re-queue every known release instead of only new ones                                                                                                                  |
+| `--max-releases <N>`   | -           | Limit the number of releases ingested this run (for testing)                                                                                                           |
 
 ### Default Channels
 
@@ -121,13 +121,14 @@ nxv publish [OPTIONS]
 
 ### Options
 
-| Flag                 | Default        | Description                                                           |
-| -------------------- | -------------- | --------------------------------------------------------------------- |
-| `--output <DIR>`     | `./publish`    | Output directory for artifacts                                        |
-| `--url-prefix <URL>` | -              | Base URL for manifest download links                                  |
-| `--sign`             | `false`        | Sign manifest with minisign                                           |
-| `--secret-key <KEY>` | -              | Minisign secret key: file path or raw content (also `NXV_SECRET_KEY`) |
-| `--min-version <N>`  | schema version | Minimum schema version required to read this index                    |
+| Flag                              | Default        | Description                                                                   |
+| --------------------------------- | -------------- | ----------------------------------------------------------------------------- |
+| `-o, --output <DIR>`              | `./publish`    | Output directory for artifacts                                                |
+| `--url-prefix <URL>`              | -              | Base URL for manifest download links                                          |
+| `--artifact-name-prefix <PREFIX>` | -              | Optional prefix for published asset names in `manifest.json` (immutable URLs) |
+| `--sign`                          | `false`        | Sign manifest with minisign                                                   |
+| `--secret-key <KEY>`              | -              | Minisign secret key: file path or raw content (also `NXV_SECRET_KEY`)         |
+| `--min-version <N>`               | schema version | Minimum schema version required to read this index                            |
 
 `--min-version` defaults to the database's schema version; set it lower only for
 backward-compatible schema changes. Publishing a schema-4 index with

@@ -175,7 +175,7 @@ main() {
     info "Downloading ${ARTIFACT}..."
     TMPFILE=$(mktemp)
     CHECKSUMS_FILE=""
-    trap 'rm -f "$TMPFILE" ${CHECKSUMS_FILE:+$CHECKSUMS_FILE}' EXIT
+    trap 'rm -f "$TMPFILE" ${CHECKSUMS_FILE:+"$CHECKSUMS_FILE"}' EXIT
 
     if ! download "$DOWNLOAD_URL" "$TMPFILE"; then
         error "Failed to download ${DOWNLOAD_URL}. Check: https://github.com/${REPO}/releases"

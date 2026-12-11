@@ -56,7 +56,6 @@ pub enum NxvError {
     #[error("Signing error: {0}")]
     Signing(String),
 
-    #[cfg(feature = "indexer")]
     #[error("Configuration error: {0}")]
     Config(String),
 

@@ -379,33 +379,14 @@ fn shared_prefix_len(left: &str, right: &str) -> usize {
         .count()
 }
 
-fn compare_version_distance(left: &str, right: &str, requested: &str) -> Ordering {
-    let requested_numeric = numeric_components(requested);
-    let left_numeric = numeric_components(left);
-    let right_numeric = numeric_components(right);
-
-    if !requested_numeric.is_empty() && !left_numeric.is_empty() && !right_numeric.is_empty() {
-        let numeric_key = |candidate: &[u64]| {
-            let common = requested_numeric
-                .iter()
-                .zip(candidate)
-                .take_while(|(a, b)| a == b)
-                .count();
-            let distance = requested_numeric
-                .iter()
-                .zip(candidate)
-                .find_map(|(a, b)| (a != b).then(|| a.abs_diff(*b)))
-                .unwrap_or_else(|| requested_numeric.len().abs_diff(candidate.len()) as u64);
-            (common, distance)
-        };
-        let (left_common, left_distance) = numeric_key(&left_numeric);
-        let (right_common, right_distance) = numeric_key(&right_numeric);
-        return right_common
-            .cmp(&left_common)
-            .then_with(|| left_distance.cmp(&right_distance));
-    }
-
-    shared_prefix_len(right, requested).cmp(&shared_prefix_len(left, requested))
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct SuggestionKey {
+    inv_common: usize,
+    distance: u64,
+    inv_prefix: usize,
+    not_exact_attr: bool,
+    attr_len: usize,
+    rev_commit_date: std::cmp::Reverse<i64>,
 }
 
 fn rank_suggestions(
@@ -413,19 +394,60 @@ fn rank_suggestions(
     query: &str,
     requested_version: &str,
 ) -> Vec<SearchSuggestion> {
-    let mut candidates = candidates;
-    candidates.sort_by(|left, right| {
-        compare_version_distance(&left.version, &right.version, requested_version)
-            .then_with(|| (left.attribute_path != query).cmp(&(right.attribute_path != query)))
-            .then_with(|| left.attribute_path.len().cmp(&right.attribute_path.len()))
-            .then_with(|| right.last_commit_date.cmp(&left.last_commit_date))
-            .then_with(|| left.attribute_path.cmp(&right.attribute_path))
-            .then_with(|| right.version.cmp(&left.version))
+    let req_numeric = numeric_components(requested_version);
+    let mut keyed: Vec<(SuggestionKey, PackageVersion)> = candidates
+        .into_iter()
+        .map(|candidate| {
+            let (inv_common, distance, inv_prefix) = if !req_numeric.is_empty() {
+                let cand_numeric = numeric_components(&candidate.version);
+                if !cand_numeric.is_empty() {
+                    let common = req_numeric
+                        .iter()
+                        .zip(&cand_numeric)
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    let dist = req_numeric
+                        .iter()
+                        .zip(&cand_numeric)
+                        .find_map(|(a, b)| (a != b).then(|| a.abs_diff(*b)))
+                        .unwrap_or_else(|| req_numeric.len().abs_diff(cand_numeric.len()) as u64);
+                    (usize::MAX - common, dist, 0)
+                } else {
+                    (
+                        usize::MAX,
+                        u64::MAX,
+                        usize::MAX - shared_prefix_len(&candidate.version, requested_version),
+                    )
+                }
+            } else {
+                (
+                    usize::MAX,
+                    u64::MAX,
+                    usize::MAX - shared_prefix_len(&candidate.version, requested_version),
+                )
+            };
+            let key = SuggestionKey {
+                inv_common,
+                distance,
+                inv_prefix,
+                not_exact_attr: candidate.attribute_path != query,
+                attr_len: candidate.attribute_path.len(),
+                rev_commit_date: std::cmp::Reverse(candidate.last_commit_date.timestamp()),
+            };
+            (key, candidate)
+        })
+        .collect();
+
+    keyed.sort_by(|(ka, a), (kb, b)| {
+        ka.cmp(kb)
+            .then_with(|| a.attribute_path.cmp(&b.attribute_path))
+            .then_with(|| b.version.cmp(&a.version))
     });
 
-    let mut seen = HashSet::new();
-    candidates
+    let mut seen = HashSet::with_capacity(SUGGESTION_LIMIT * 2);
+    keyed
         .into_iter()
+        .map(|(_, candidate)| candidate)
         .filter(|candidate| {
             seen.insert((candidate.attribute_path.clone(), candidate.version.clone()))
         })
@@ -435,6 +457,21 @@ fn rank_suggestions(
             version: candidate.version,
         })
         .collect()
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if h.len() < needle_lower.len() {
+        return false;
+    }
+    h.windows(needle_lower.len()).any(|w| {
+        w.iter()
+            .zip(needle_lower)
+            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    })
 }
 
 /// Filter package versions by license using a case-insensitive substring match.
@@ -455,6 +492,18 @@ pub fn filter_by_license(
     license: Option<&str>,
 ) -> Vec<PackageVersion> {
     match license {
+        Some(license) if license.is_ascii() => {
+            let needle_lower = license.to_ascii_lowercase();
+            let needle_bytes = needle_lower.as_bytes();
+            results
+                .into_iter()
+                .filter(|p| {
+                    p.license
+                        .as_deref()
+                        .is_some_and(|l| contains_ascii_case_insensitive(l, needle_bytes))
+                })
+                .collect()
+        }
         Some(license) => {
             let license_lower = license.to_lowercase();
             results
@@ -482,21 +531,40 @@ pub fn sort_results(results: &mut [PackageVersion], order: SortOrder, reverse: b
             results.sort_by_key(|r| std::cmp::Reverse(r.last_commit_date));
         }
         SortOrder::Version => {
-            results.sort_by(|a, b| {
-                // Semver-aware version comparison
-                match (
-                    semver::Version::parse(&a.version),
-                    semver::Version::parse(&b.version),
-                ) {
-                    (Ok(va), Ok(vb)) => va.cmp(&vb),
-                    (Ok(_), Err(_)) => std::cmp::Ordering::Less, // Valid semver sorts before invalid
-                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-                    (Err(_), Err(_)) => a.version.cmp(&b.version), // Fall back to string comparison
-                }
+            // Pre-parse semver once per item (O(N)) rather than inside the O(N log N) comparator.
+            let parsed: Vec<Option<semver::Version>> = results
+                .iter()
+                .map(|r| semver::Version::parse(&r.version).ok())
+                .collect();
+            let mut order_idx: Vec<usize> = (0..results.len()).collect();
+            order_idx.sort_by(|&ia, &ib| match (&parsed[ia], &parsed[ib]) {
+                (Some(va), Some(vb)) => va.cmp(vb),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => results[ia].version.cmp(&results[ib].version),
             });
+            // Apply permutation in place.
+            let mut visited = vec![false; results.len()];
+            for start in 0..results.len() {
+                if visited[start] || order_idx[start] == start {
+                    visited[start] = true;
+                    continue;
+                }
+                let mut cur = start;
+                while !visited[order_idx[cur]] {
+                    let next = order_idx[cur];
+                    visited[cur] = true;
+                    if next == start {
+                        break;
+                    }
+                    results.swap(cur, next);
+                    cur = next;
+                }
+                visited[cur] = true;
+            }
         }
         SortOrder::Name => {
-            results.sort_by_key(|r| r.name.clone());
+            results.sort_by(|a, b| a.name.cmp(&b.name));
         }
     }
 
@@ -526,7 +594,7 @@ pub fn sort_results(results: &mut [PackageVersion], order: SortOrder, reverse: b
 /// assert_eq!(out.len(), 2);
 /// ```
 pub fn deduplicate(results: Vec<PackageVersion>) -> Vec<PackageVersion> {
-    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut seen: HashSet<(String, String)> = HashSet::with_capacity(results.len());
     results
         .into_iter()
         .filter(|p| seen.insert((p.attribute_path.clone(), p.version.clone())))

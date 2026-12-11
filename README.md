@@ -307,7 +307,7 @@ docker run -v nxv-data:/root/.local/share/nxv \
 - `latest` — Latest build from main branch
 - `x.y.z` — Specific version (e.g., `0.3.0`)
 
-The image includes the indexer feature, git, and CA certificates. By default it runs `nxv serve` on port 8080.
+The image includes the indexer feature, timezone data, and CA certificates. By default it runs `nxv serve` on port 8080.
 
 ### Build from Source with Nix
 
@@ -581,7 +581,11 @@ The `manifest.json` format:
 | `NXV_MAX_DB_CONNECTIONS` | `nxv serve` max concurrent DB operations (default: 32) |
 | `NXV_DB_TIMEOUT_SECS` | `nxv serve` DB operation timeout in seconds (default: 30) |
 | `NXV_LOG_FORMAT` | `nxv serve` log format, `text` or `json` |
+| `NXV_FRONTEND_DIR` | `nxv serve` directory to serve frontend assets from disk (dev live reload) |
 | `NXV_RELEASES_URL` | Override the releases.nixos.org S3 endpoint for `nxv index` |
+| `NXV_GITHUB_API_BASE` | Override GitHub API base URL used by `nxv update` |
+| `GITHUB_TOKEN` | Optional GitHub token used by `nxv index --head-eval` |
+| `NXV_GIT_REV` | Build-time git revision embedded in `nxv --version` |
 | `NXV_VERIFY` | Set to `1` to verify curl-installer download against `SHA256SUMS.txt` |
 | `NXV_INSTALL_DIR` | Custom install directory for curl installer (default: `/usr/local/bin` if writable, else `~/.local/bin`) |
 | `NXV_VERSION` | Specific version for curl installer (default: latest) |
@@ -611,6 +615,7 @@ src/
 ├── server/          # HTTP API (axum)
 ├── output/          # Table/JSON/plain formatters
 ├── bloom.rs         # Bloom filter
+├── run.rs           # `nxv run` pinned Nix shell launcher
 ├── search.rs        # Search/filter/sort logic
 ├── self_update.rs   # Application update used by nxv update
 ├── skill/           # Agent skill install/list/uninstall (nxv skill ...)

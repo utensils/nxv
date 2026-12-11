@@ -57,8 +57,8 @@ let
 
   # Use the package from the flake if provided, otherwise fall back to pkgs.nxv
   defaultPkg =
-    if flakePackages != null && flakePackages ? ${pkgs.system} then
-      flakePackages.${pkgs.system}.nxv
+    if flakePackages != null && flakePackages ? ${pkgs.stdenv.hostPlatform.system} then
+      flakePackages.${pkgs.stdenv.hostPlatform.system}.nxv
     else
       pkgs.nxv
         or (throw "nxv package not found. Either use the nxv overlay or set services.nxv.package.");
@@ -292,8 +292,12 @@ in
 
       serviceConfig =
         let
-          manifestArgs = lib.optionalString (cfg.manifestUrl != null) "--manifest-url ${cfg.manifestUrl}";
-          publicKeyArgs = lib.optionalString (cfg.publicKey != null) "--public-key ${toString cfg.publicKey}";
+          manifestArgs = lib.optionalString (
+            cfg.manifestUrl != null
+          ) "--manifest-url ${lib.escapeShellArg cfg.manifestUrl}";
+          publicKeyArgs = lib.optionalString (
+            cfg.publicKey != null
+          ) "--public-key ${lib.escapeShellArg (toString cfg.publicKey)}";
           skipVerifyArgs = lib.optionalString cfg.skipVerify "--skip-verify";
           syncArgs = lib.concatStringsSep " " (
             lib.filter (s: s != "") [
@@ -304,27 +308,28 @@ in
           );
           corsArgs =
             if cfg.cors.origins != null then
-              "--cors-origins ${lib.concatStringsSep "," cfg.cors.origins}"
+              "--cors-origins ${lib.escapeShellArg (lib.concatStringsSep "," cfg.cors.origins)}"
             else if cfg.cors.enable then
               "--cors"
             else
               "";
+          dbPathArg = lib.escapeShellArg "${toString cfg.dataDir}/index.db";
         in
         {
           Type = "simple";
           User = cfg.user;
           Group = cfg.group;
           ExecStartPre = pkgs.writeShellScript "nxv-bootstrap" ''
-            if [ ! -f "${cfg.dataDir}/index.db" ]; then
+            if [ ! -f ${dbPathArg} ]; then
               echo "Database not found, downloading index..."
-              ${cfg.package}/bin/nxv --db-path ${cfg.dataDir}/index.db sync ${syncArgs}
+              ${cfg.package}/bin/nxv --db-path ${dbPathArg} sync ${syncArgs}
             fi
           '';
           ExecStart = ''
             ${cfg.package}/bin/nxv \
-              --db-path ${cfg.dataDir}/index.db \
+              --db-path ${dbPathArg} \
               serve \
-              --host ${cfg.host} \
+              --host ${lib.escapeShellArg cfg.host} \
               --port ${toString cfg.port} \
               ${corsArgs}
           '';
@@ -366,8 +371,12 @@ in
 
       serviceConfig =
         let
-          manifestArgs = lib.optionalString (cfg.manifestUrl != null) "--manifest-url ${cfg.manifestUrl}";
-          publicKeyArgs = lib.optionalString (cfg.publicKey != null) "--public-key ${toString cfg.publicKey}";
+          manifestArgs = lib.optionalString (
+            cfg.manifestUrl != null
+          ) "--manifest-url ${lib.escapeShellArg cfg.manifestUrl}";
+          publicKeyArgs = lib.optionalString (
+            cfg.publicKey != null
+          ) "--public-key ${lib.escapeShellArg (toString cfg.publicKey)}";
           skipVerifyArgs = lib.optionalString cfg.skipVerify "--skip-verify";
           syncArgs = lib.concatStringsSep " " (
             lib.filter (s: s != "") [
@@ -376,13 +385,14 @@ in
               skipVerifyArgs
             ]
           );
+          dbPathArg = lib.escapeShellArg "${toString cfg.dataDir}/index.db";
         in
         {
           Type = "oneshot";
           User = cfg.user;
           Group = cfg.group;
           # `nxv update` self-updates the binary; `nxv sync` refreshes the index.
-          ExecStart = "${cfg.package}/bin/nxv --db-path ${cfg.dataDir}/index.db sync ${syncArgs}";
+          ExecStart = "${cfg.package}/bin/nxv --db-path ${dbPathArg} sync ${syncArgs}";
 
           # Hardening options
           NoNewPrivileges = true;

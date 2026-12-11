@@ -1520,16 +1520,21 @@ fn test_no_color_option() {
     let db_path = dir.path().join("test.db");
     create_test_db(&db_path);
 
-    nxv()
-        .args([
-            "--db-path",
-            db_path.to_str().unwrap(),
-            "--no-color",
-            "search",
-            "python",
-        ])
-        .assert()
-        .success();
+    for args in [
+        vec!["--no-color", "search", "python"],
+        vec!["--no-color", "info", "python"],
+        vec!["--no-color", "history", "python"],
+        vec!["--no-color", "history", "python", "--full"],
+    ] {
+        let mut full_args = vec!["--db-path", db_path.to_str().unwrap()];
+        full_args.extend(args);
+        let output = nxv().args(&full_args).assert().success();
+        let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+        assert!(
+            !stdout.contains("\x1b["),
+            "expected no ANSI escape sequences with --no-color for {full_args:?}, got:\n{stdout}"
+        );
+    }
 }
 
 #[test]
@@ -1538,12 +1543,17 @@ fn test_no_color_environment_accepts_conventional_value() {
     let db_path = dir.path().join("test.db");
     create_test_db(&db_path);
 
-    nxv()
+    let output = nxv()
         .args(["--db-path", db_path.to_str().unwrap(), "search", "python"])
         .env("NO_COLOR", "1")
         .assert()
-        .success()
-        .stdout(predicate::str::contains("python"));
+        .success();
+    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    assert!(stdout.contains("python"));
+    assert!(
+        !stdout.contains("\x1b["),
+        "expected no ANSI escape sequences with NO_COLOR=1, got:\n{stdout}"
+    );
 }
 
 #[test]

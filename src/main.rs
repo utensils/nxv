@@ -62,6 +62,7 @@ fn main() {
     // color, regardless of its contents. Parse it separately from clap so
     // conventional values such as NO_COLOR=1 are not treated as bool literals.
     if cli.no_color || no_color_env_disables(std::env::var_os("NO_COLOR").as_deref()) {
+        cli.no_color = true;
         // Disable colors globally - this affects if_supports_color() calls
         owo_colors::set_override(false);
     }
@@ -225,10 +226,17 @@ fn cmd_run(cli: &Cli, args: &cli::RunArgs) -> Result<()> {
 ///     _ => panic!("expected remote backend"),
 /// }
 /// ```
+fn configured_api_url() -> Option<String> {
+    std::env::var("NXV_API_URL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 fn get_backend(cli: &Cli) -> Result<backend::Backend> {
     use backend::Backend;
 
-    if let Ok(url) = std::env::var("NXV_API_URL") {
+    if let Some(url) = configured_api_url() {
         let client = client::ApiClient::new_with_timeout(&url, cli.api_timeout)?;
         Ok(Backend::Remote(client))
     } else {
@@ -265,7 +273,7 @@ fn get_backend_with_prompt(cli: &Cli) -> Result<backend::Backend> {
     use std::io::{IsTerminal, Write};
 
     // If using remote API, no need for local database
-    if let Ok(url) = std::env::var("NXV_API_URL") {
+    if let Some(url) = configured_api_url() {
         let client = client::ApiClient::new_with_timeout(&url, cli.api_timeout)?;
         return Ok(Backend::Remote(client));
     }
@@ -352,7 +360,7 @@ fn cmd_search(cli: &Cli, args: &cli::SearchArgs) -> Result<()> {
         eprintln!("[debug]   all_depths: {}", args.all_depths);
         eprintln!("[debug]   desc: {}", args.desc);
         eprintln!("[debug]   license: {:?}", args.license);
-        if std::env::var("NXV_API_URL").is_ok() {
+        if configured_api_url().is_some() {
             eprintln!("[debug]   backend: remote API");
         } else {
             eprintln!("[debug]   db_path: {:?}", cli.db_path);
@@ -364,18 +372,18 @@ fn cmd_search(cli: &Cli, args: &cli::SearchArgs) -> Result<()> {
 
     // For exact package searches with local backend, check bloom filter first
     // This only applies to exact searches (not prefix or description searches)
-    if args.exact && !args.desc && !backend.is_remote() {
+    if args.exact
+        && !args.desc
+        && let backend::Backend::Local(ref db) = backend
+    {
         let bloom_path = paths::get_bloom_path_for_db(&cli.db_path);
 
-        // Regenerate bloom filter if missing but database exists
-        if !bloom_path.exists()
-            && cli.db_path.exists()
-            && let Ok(db) = crate::db::Database::open_readonly(&cli.db_path)
-        {
+        // Regenerate bloom filter if missing, reusing the already-open DB handle
+        if !bloom_path.exists() {
             if !cli.quiet {
                 eprintln!("Generating bloom filter...");
             }
-            if let Err(e) = PackageBloomFilter::regenerate_from_db(&db, &bloom_path) {
+            if let Err(e) = PackageBloomFilter::regenerate_from_db(db, &bloom_path) {
                 // Non-fatal: just log and continue without bloom filter
                 if verbosity >= Verbosity::Debug {
                     eprintln!("[debug] Failed to generate bloom filter: {}", e);
@@ -463,12 +471,13 @@ fn cmd_search(cli: &Cli, args: &cli::SearchArgs) -> Result<()> {
     let options = TableOptions {
         show_platforms: args.show_platforms,
         ascii: args.ascii,
+        no_color: cli.no_color,
     };
     print_results(&result.data, format, options);
 
     // Show "more results" message after the table
     if result.has_more && !cli.quiet {
-        let remaining = result.total - result.data.len();
+        let remaining = result.total.saturating_sub(result.data.len());
         // Check if using remote API (applied_limit is set)
         if let Some(applied) = result.applied_limit {
             // Remote API mode - always show server limit since --limit 0 won't help
@@ -601,10 +610,12 @@ fn cmd_sync(cli: &Cli, args: &cli::SyncArgs) -> Result<()> {
         }
     }
 
-    if args.force {
-        eprintln!("Forcing full re-download of index...");
-    } else {
-        eprintln!("Checking for updates...");
+    if !cli.quiet {
+        if args.force {
+            eprintln!("Forcing full re-download of index...");
+        } else {
+            eprintln!("Checking for updates...");
+        }
     }
 
     let status = match perform_update(
@@ -627,32 +638,34 @@ fn cmd_sync(cli: &Cli, args: &cli::SyncArgs) -> Result<()> {
         Err(e) => return Err(e.into()),
     };
 
-    match status {
-        UpdateStatus::UpToDate { commit } => {
-            eprintln!(
-                "Index is up to date (commit {}).",
-                &commit[..7.min(commit.len())]
-            );
-            if verbosity >= Verbosity::Info {
-                eprintln!("Local index commit: {}", commit);
+    if !cli.quiet {
+        match status {
+            UpdateStatus::UpToDate { commit } => {
+                eprintln!(
+                    "Index is up to date (commit {}).",
+                    db::queries::safe_prefix(&commit, 7)
+                );
+                if verbosity >= Verbosity::Info {
+                    eprintln!("Local index commit: {}", commit);
+                }
             }
-        }
-        UpdateStatus::NoLocalIndex { .. } => {
-            eprintln!("Index downloaded successfully.");
-        }
-        UpdateStatus::DeltaAvailable { to_commit, .. } => {
-            eprintln!(
-                "Delta update applied successfully (now at commit {}).",
-                &to_commit[..7.min(to_commit.len())]
-            );
-        }
-        UpdateStatus::FullDownloadNeeded { commit, .. } => {
-            eprintln!(
-                "Full index downloaded successfully (commit {}).",
-                &commit[..7.min(commit.len())]
-            );
-            if verbosity >= Verbosity::Info {
-                eprintln!("Full commit hash: {}", commit);
+            UpdateStatus::NoLocalIndex { .. } => {
+                eprintln!("Index downloaded successfully.");
+            }
+            UpdateStatus::DeltaAvailable { to_commit, .. } => {
+                eprintln!(
+                    "Delta update applied successfully (now at commit {}).",
+                    db::queries::safe_prefix(&to_commit, 7)
+                );
+            }
+            UpdateStatus::FullDownloadNeeded { commit, .. } => {
+                eprintln!(
+                    "Full index downloaded successfully (commit {}).",
+                    db::queries::safe_prefix(&commit, 7)
+                );
+                if verbosity >= Verbosity::Info {
+                    eprintln!("Full commit hash: {}", commit);
+                }
             }
         }
     }
@@ -756,23 +769,32 @@ fn cmd_pkg_info(cli: &Cli, args: &cli::InfoArgs) -> Result<()> {
             }
         }
         cli::OutputFormatArg::Table => {
+            use owo_colors::{Stream, Style};
+            let heading = Style::new().bold().underline();
+            let danger_heading = Style::new().bold().underline().red();
+            let danger_bold = Style::new().red().bold();
+            let match_platform = Style::new().green().bold();
             // For table format, show a detailed view for the first/most relevant result
             // and summarize if there are multiple attribute paths
             let pkg = &packages[0];
 
             println!(
                 "{}: {} {}",
-                "Package".bold(),
-                pkg.name.cyan(),
-                pkg.version.green()
+                "Package".if_supports_color(Stream::Stdout, |t| t.bold()),
+                pkg.name.if_supports_color(Stream::Stdout, |t| t.cyan()),
+                pkg.version.if_supports_color(Stream::Stdout, |t| t.green())
             );
             println!();
 
-            println!("{}", "Details".bold().underline());
+            println!(
+                "{}",
+                "Details".if_supports_color(Stream::Stdout, |t| t.style(heading))
+            );
             println!(
                 "  {:<16} {}",
-                "Attribute:".yellow(),
-                pkg.attribute_path.cyan()
+                "Attribute:".if_supports_color(Stream::Stdout, |t| t.yellow()),
+                pkg.attribute_path
+                    .if_supports_color(Stream::Stdout, |t| t.cyan())
             );
             println!(
                 "  {:<16} {}",
@@ -791,16 +813,19 @@ fn cmd_pkg_info(cli: &Cli, args: &cli::InfoArgs) -> Result<()> {
             );
             println!();
 
-            println!("{}", "Availability".bold().underline());
+            println!(
+                "{}",
+                "Availability".if_supports_color(Stream::Stdout, |t| t.style(heading))
+            );
             println!(
                 "  {:<16} {} ({})",
-                "First seen:".yellow(),
+                "First seen:".if_supports_color(Stream::Stdout, |t| t.yellow()),
                 pkg.first_commit_short(),
                 pkg.first_commit_date.format("%Y-%m-%d")
             );
             println!(
                 "  {:<16} {} ({})",
-                "Last seen:".yellow(),
+                "Last seen:".if_supports_color(Stream::Stdout, |t| t.yellow()),
                 pkg.last_commit_short(),
                 pkg.last_commit_date.format("%Y-%m-%d")
             );
@@ -808,7 +833,10 @@ fn cmd_pkg_info(cli: &Cli, args: &cli::InfoArgs) -> Result<()> {
 
             let maintainers = db::json_array::parse(pkg.maintainers.as_deref().unwrap_or(""));
             if !maintainers.is_empty() {
-                println!("{}", "Maintainers".bold().underline());
+                println!(
+                    "{}",
+                    "Maintainers".if_supports_color(Stream::Stdout, |t| t.style(heading))
+                );
                 for m in maintainers {
                     println!("  • {}", m);
                 }
@@ -817,7 +845,10 @@ fn cmd_pkg_info(cli: &Cli, args: &cli::InfoArgs) -> Result<()> {
 
             let list = db::json_array::parse(pkg.platforms.as_deref().unwrap_or(""));
             if !list.is_empty() {
-                println!("{}", "Platforms".bold().underline());
+                println!(
+                    "{}",
+                    "Platforms".if_supports_color(Stream::Stdout, |t| t.style(heading))
+                );
                 {
                     // Detect current platform
                     let current_platform = format!(
@@ -833,7 +864,10 @@ fn cmd_pkg_info(cli: &Cli, args: &cli::InfoArgs) -> Result<()> {
                     // Helper to format platform with highlighting
                     let format_platform = |p: &str| -> String {
                         if p == current_platform {
-                            format!("{}", p.green().bold())
+                            format!(
+                                "{}",
+                                p.if_supports_color(Stream::Stdout, |t| t.style(match_platform))
+                            )
                         } else {
                             p.to_string()
                         }
@@ -872,19 +906,31 @@ fn cmd_pkg_info(cli: &Cli, args: &cli::InfoArgs) -> Result<()> {
 
             // Show security warning if package has known vulnerabilities
             if pkg.is_insecure() {
-                println!("{}", "Security Warning".bold().underline().red());
+                println!(
+                    "{}",
+                    "Security Warning"
+                        .if_supports_color(Stream::Stdout, |t| t.style(danger_heading))
+                );
                 println!(
                     "  {}",
-                    "This package has known vulnerabilities!".red().bold()
+                    "This package has known vulnerabilities!"
+                        .if_supports_color(Stream::Stdout, |t| t.style(danger_bold))
                 );
                 let vulns = pkg.vulnerabilities();
                 for vuln in &vulns {
-                    println!("  {} {}", "•".red(), vuln);
+                    println!(
+                        "  {} {}",
+                        "•".if_supports_color(Stream::Stdout, |t| t.red()),
+                        vuln
+                    );
                 }
                 println!();
             }
 
-            println!("{}", "Usage".bold().underline());
+            println!(
+                "{}",
+                "Usage".if_supports_color(Stream::Stdout, |t| t.style(heading))
+            );
             println!("  {}", pkg.nix_shell_cmd());
             println!("  {}", pkg.nix_run_cmd());
 
@@ -892,7 +938,8 @@ fn cmd_pkg_info(cli: &Cli, args: &cli::InfoArgs) -> Result<()> {
                 println!();
                 println!(
                     "{}",
-                    "Note: Very old nixpkgs (pre-2020) may not build with modern Nix.".yellow()
+                    "Note: Very old nixpkgs (pre-2020) may not build with modern Nix."
+                        .if_supports_color(Stream::Stdout, |t| t.yellow())
                 );
             }
 
@@ -910,12 +957,20 @@ fn cmd_pkg_info(cli: &Cli, args: &cli::InfoArgs) -> Result<()> {
 
                 if !others.is_empty() {
                     println!();
-                    println!("{}", "Other Attribute Paths".bold().underline());
+                    println!(
+                        "{}",
+                        "Other Attribute Paths"
+                            .if_supports_color(Stream::Stdout, |t| t.style(heading))
+                    );
                     for other_pkg in others {
                         println!(
                             "  • {} ({})",
-                            other_pkg.attribute_path.cyan(),
-                            other_pkg.version.green()
+                            other_pkg
+                                .attribute_path
+                                .if_supports_color(Stream::Stdout, |t| t.cyan()),
+                            other_pkg
+                                .version
+                                .if_supports_color(Stream::Stdout, |t| t.green())
                         );
                     }
                 }
@@ -985,7 +1040,10 @@ fn cmd_stats(cli: &Cli) -> Result<()> {
     }
 
     if let Some(commit) = last_commit {
-        println!("Last indexed commit: {}", &commit[..7.min(commit.len())]);
+        println!(
+            "Last indexed commit: {}",
+            db::queries::safe_prefix(&commit, 7)
+        );
     }
 
     if let Some(date_str) = last_indexed_date {
@@ -1210,15 +1268,26 @@ fn cmd_history(cli: &Cli, args: &cli::HistoryArgs) -> Result<()> {
 
                 // Show security warning if package has known vulnerabilities
                 if pkg.is_insecure() {
-                    use owo_colors::OwoColorize;
-                    println!("{}", "Security Warning".bold().underline().red());
+                    use owo_colors::{OwoColorize, Stream, Style};
+                    let danger_heading = Style::new().bold().underline().red();
+                    let danger_bold = Style::new().red().bold();
+                    println!(
+                        "{}",
+                        "Security Warning"
+                            .if_supports_color(Stream::Stdout, |t| t.style(danger_heading))
+                    );
                     println!(
                         "  {}",
-                        "This package has known vulnerabilities!".red().bold()
+                        "This package has known vulnerabilities!"
+                            .if_supports_color(Stream::Stdout, |t| t.style(danger_bold))
                     );
                     let vulns = pkg.vulnerabilities();
                     for vuln in &vulns {
-                        println!("  {} {}", "•".red(), vuln);
+                        println!(
+                            "  {} {}",
+                            "•".if_supports_color(Stream::Stdout, |t| t.red()),
+                            vuln
+                        );
                     }
                     println!();
                 }
@@ -1285,34 +1354,40 @@ fn cmd_history(cli: &Cli, args: &cli::HistoryArgs) -> Result<()> {
                         "Description",
                     ]);
 
+                let styled_cell = |text: String, color: Color| {
+                    let cell = Cell::new(text);
+                    if cli.no_color { cell } else { cell.fg(color) }
+                };
+
                 for pkg in packages {
                     let desc = pkg.description.as_deref().unwrap_or("-");
+                    let insecure = pkg.is_insecure();
                     // Add warning indicator and use red for insecure packages
-                    let version_display = if pkg.is_insecure() {
+                    let version_display = if insecure {
                         format!("{} ⚠", pkg.version)
                     } else {
                         pkg.version.clone()
                     };
-                    let version_color = if pkg.is_insecure() {
-                        Color::Red
-                    } else {
-                        Color::Green
-                    };
+                    let version_color = if insecure { Color::Red } else { Color::Green };
                     table.add_row(vec![
-                        Cell::new(&version_display).fg(version_color),
-                        Cell::new(&pkg.attribute_path).fg(Color::Cyan),
-                        Cell::new(format!(
-                            "{} ({})",
-                            pkg.first_commit_short(),
-                            pkg.first_commit_date.format("%Y-%m-%d")
-                        ))
-                        .fg(Color::Yellow),
-                        Cell::new(format!(
-                            "{} ({})",
-                            pkg.last_commit_short(),
-                            pkg.last_commit_date.format("%Y-%m-%d")
-                        ))
-                        .fg(Color::Yellow),
+                        styled_cell(version_display, version_color),
+                        styled_cell(pkg.attribute_path.clone(), Color::Cyan),
+                        styled_cell(
+                            format!(
+                                "{} ({})",
+                                pkg.first_commit_short(),
+                                pkg.first_commit_date.format("%Y-%m-%d")
+                            ),
+                            Color::Yellow,
+                        ),
+                        styled_cell(
+                            format!(
+                                "{} ({})",
+                                pkg.last_commit_short(),
+                                pkg.last_commit_date.format("%Y-%m-%d")
+                            ),
+                            Color::Yellow,
+                        ),
                         Cell::new(desc),
                     ]);
                 }
@@ -1383,6 +1458,11 @@ fn cmd_history(cli: &Cli, args: &cli::HistoryArgs) -> Result<()> {
                     .set_content_arrangement(ContentArrangement::Dynamic)
                     .set_header(vec!["Version", "First Seen", "Last Seen"]);
 
+                let styled_cell = |text: String, color: Color| {
+                    let cell = Cell::new(text);
+                    if cli.no_color { cell } else { cell.fg(color) }
+                };
+
                 let mut advisories = Vec::new();
                 for entry in history {
                     let insecure = entry.is_insecure();
@@ -1400,21 +1480,35 @@ fn cmd_history(cli: &Cli, args: &cli::HistoryArgs) -> Result<()> {
                     };
                     let version_color = if insecure { Color::Red } else { Color::Green };
                     table.add_row(vec![
-                        Cell::new(&version_display).fg(version_color),
-                        Cell::new(entry.first_seen.format("%Y-%m-%d").to_string()).fg(Color::White),
-                        Cell::new(entry.last_seen.format("%Y-%m-%d").to_string()).fg(Color::White),
+                        styled_cell(version_display, version_color),
+                        styled_cell(
+                            entry.first_seen.format("%Y-%m-%d").to_string(),
+                            Color::White,
+                        ),
+                        styled_cell(entry.last_seen.format("%Y-%m-%d").to_string(), Color::White),
                     ]);
                 }
 
                 println!("{table}");
 
                 if !advisories.is_empty() {
-                    use owo_colors::OwoColorize;
+                    use owo_colors::{OwoColorize, Stream, Style};
+                    let danger_heading = Style::new().bold().underline().red();
+                    let danger_bold = Style::new().red().bold();
                     println!();
-                    println!("{}", "Known vulnerabilities".bold().underline().red());
+                    println!(
+                        "{}",
+                        "Known vulnerabilities"
+                            .if_supports_color(Stream::Stdout, |t| t.style(danger_heading))
+                    );
                     for (version, vulns) in &advisories {
                         for vuln in vulns {
-                            println!("  {} {} {}", "•".red(), version.red().bold(), vuln);
+                            println!(
+                                "  {} {} {}",
+                                "•".if_supports_color(Stream::Stdout, |t| t.red()),
+                                version.if_supports_color(Stream::Stdout, |t| t.style(danger_bold)),
+                                vuln
+                            );
                         }
                     }
                 }

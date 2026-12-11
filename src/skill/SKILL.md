@@ -207,7 +207,7 @@ nix will refuse to build a specific attribute at a specific revision — for tha
 name the version (`nxv history <pkg> <version>`) and read its own
 `known_vulnerabilities`.
 
-Note the field names differ from search (`first_seen`/`last_seen`, not `first_commit_date`/`last_commit_date`), and there are no commit hashes. Adding `--full`, or naming a version (`nxv history python311 3.11.4`), switches the output to the full search row shape documented above — use one of those when you need a commit hash to feed to `nix shell`. Like the compact timeline, bare `--full` resolves the package by its exact installable `attribute_path`.
+Note the field names differ from search (`first_seen`/`last_seen`, not `first_commit_date`/`last_commit_date`), and there are no commit hashes. In the HTTP API (`GET /api/v1/packages/{attr}/history`), the advisory array field is named `vulnerabilities` (and omitted when clean) rather than `known_vulnerabilities`. Adding `--full`, or naming a version (`nxv history python311 3.11.4`), switches the output to the full search row shape documented above — use one of those when you need a commit hash to feed to `nix shell`. Like the compact timeline, bare `--full` resolves the package by its exact installable `attribute_path`.
 
 ## Using a Found Version
 
@@ -227,18 +227,19 @@ any result predates flakes, nxv uses one compatible `nix-shell -p` environment
 instead. On Apple Silicon, the pre-flake fallback evaluates packages as
 `x86_64-darwin` and requires Rosetta.
 
-For manual command construction, take a `first_commit_hash` (or
-`last_commit_hash`) from search/history output and feed it to Nix:
+For manual command construction, take a full 40-character `last_commit_hash` (or
+`first_commit_hash`) from search/history output and feed it to Nix (GitHub's API
+rejects abbreviated 7-character SHAs that are ambiguous in nixpkgs history):
 
 ```bash
-# Drop into a shell with that exact version
-nix shell nixpkgs/e4a45f9#python
+# Drop into a shell with that exact version (use the full commit hash)
+nix shell nixpkgs/<full-commit-hash>#python311
 
 # Run it once
-nix run nixpkgs/e4a45f9#python
+nix run nixpkgs/<full-commit-hash>#python311
 
 # Add to a flake input
-inputs.nixpkgs-python27.url = "github:NixOS/nixpkgs/<commit>";
+inputs.nixpkgs-python311.url = "github:NixOS/nixpkgs/<full-commit-hash>";
 ```
 
 Pick `first_commit_hash` for the canonical "introduced in" commit; pick `last_commit_hash` if you want the most recent commit that still shipped that version.
@@ -316,10 +317,10 @@ All paths are under `/api/v1`. Wrapped responses always look like `{ "data": ...
 | Method | Path                                                | Purpose                              |
 | ------ | --------------------------------------------------- | ------------------------------------ |
 | `GET`  | `/search?q=<name>&limit=&offset=&sort=&exact=&all_depths=` | Search packages                 |
-| `GET`  | `/search/description?q=<text>&limit=&offset=`       | Full-text search descriptions (FTS5) |
+| `GET`  | `/search/description?q=<text>&license=&sort=&reverse=&limit=&offset=` | Full-text search descriptions (FTS5) |
 | `GET`  | `/packages/{attr}`                                  | All version records for a package    |
 | `GET`  | `/packages/{attr}/history`                          | Version timeline (first/last seen)   |
-| `GET`  | `/packages/{attr}/versions/{version}`               | All records for one version          |
+| `GET`  | `/packages/{attr}/versions/{version}`               | Latest record for one version        |
 | `GET`  | `/packages/{attr}/versions/{version}/first`         | First-seen commit                    |
 | `GET`  | `/packages/{attr}/versions/{version}/last`          | Last-seen commit                     |
 | `GET`  | `/stats`                                            | Index statistics                     |
@@ -337,7 +338,7 @@ All paths are under `/api/v1`. Wrapped responses always look like `{ "data": ...
 | `license` | string  | License filter                       |
 | `sort`    | string  | `relevance` (default), `date`, `version`, or `name` |
 | `reverse` | boolean | Reverse sort order                   |
-| `limit`   | integer | Max results (default 50)             |
+| `limit`   | integer | Max results (default 50, max 100)    |
 | `offset`  | integer | Results to skip (default 0)          |
 
 **Quick examples against the public instance:**
@@ -445,12 +446,18 @@ Most users never need these — they consume a pre-built published index via `nx
 | `NXV_SECRET_KEY`     | Secret key for `nxv publish --sign` (path or raw content)              |
 | `NXV_SKIP_VERIFY`    | `1`/`true`/`yes`/`on` skip; `0`/`false`/`no`/`off` do not (INSECURE)   |
 | `NXV_VERSION`        | Pin the version installed by `install.sh` (self-update targets latest) |
-| `NXV_HOST`           | `nxv serve` bind host                                                  |
-| `NXV_PORT`           | `nxv serve` listen port                                                |
-| `NXV_RATE_LIMIT`     | `nxv serve` per-IP rate limit (req/sec)                                |
-| `NXV_RATE_LIMIT_BURST` | `nxv serve` per-IP rate-limit burst size (default: 2x rate_limit)    |
-| `NXV_FRONTEND_DIR`   | `nxv serve` reads frontend assets from disk on every request (dev mode)|
-| `NO_COLOR`           | Disable ANSI colors when set to any non-empty value                    |
+| `NXV_HOST`               | `nxv serve` bind host                                                  |
+| `NXV_PORT`               | `nxv serve` listen port                                                |
+| `NXV_RATE_LIMIT`         | `nxv serve` per-IP rate limit (req/sec)                                |
+| `NXV_RATE_LIMIT_BURST`   | `nxv serve` per-IP rate-limit burst size (default: 2x rate_limit)      |
+| `NXV_MAX_DB_CONNECTIONS` | `nxv serve` max concurrent DB operations (default 32)                  |
+| `NXV_DB_TIMEOUT_SECS`    | `nxv serve` per-operation DB timeout in seconds (default 30)           |
+| `NXV_LOG_FORMAT`         | `nxv serve` log format (`text` or `json`)                              |
+| `NXV_FRONTEND_DIR`       | `nxv serve` reads frontend assets from disk on every request (dev mode)|
+| `NXV_RELEASES_URL`       | Override releases.nixos.org S3 endpoint for `nxv index`                |
+| `NXV_GITHUB_API_BASE`    | Override GitHub API base URL for `nxv update`                          |
+| `GITHUB_TOKEN`           | Optional GitHub token for `nxv index --head-eval`                      |
+| `NO_COLOR`               | Disable ANSI colors when set to any non-empty value                    |
 
 ## Data Paths
 
@@ -462,7 +469,7 @@ The local index lives in platform data directories:
 Files:
 
 - `index.db` — SQLite database with package versions
-- `bloom.bin` — Bloom filter sibling for fast negative lookups (loaded at search time)
+- `index.bloom` — Bloom filter sibling for fast negative lookups (derived from the db filename; the distributed release artifact is named `bloom.bin`)
 
 Safe to delete; `nxv sync` will rebuild from the published manifest.
 
@@ -479,14 +486,14 @@ nxv search python 3.11.4 --exact --format json | \
 
 ```bash
 nxv search nodejs-15_x 15 --exact --format json | \
-  jq -r '.[0] | "nix shell nixpkgs/\(.first_commit_hash | .[0:7])#\(.attribute_path)"'
+  jq -r '.[0] | "nix shell nixpkgs/\(.last_commit_hash)#\(.attribute_path)"'
 ```
 
 **Find a package version on the public API:**
 
 ```bash
-curl -s "https://nxv.urandom.io/api/v1/packages/python/versions/2.7.18/first" | \
-  jq -r '.data | "nix shell nixpkgs/\(.first_commit_hash | .[0:7])#\(.attribute_path)"'
+curl -s "https://nxv.urandom.io/api/v1/packages/python311/versions/3.11.4/last" | \
+  jq -r '.data | "nix shell nixpkgs/\(.last_commit_hash)#\(.attribute_path)"'
 ```
 
 **Check whether a version of a package was ever in nixpkgs (HTTP):**
