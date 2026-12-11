@@ -78,7 +78,7 @@ The `nxv serve` command runs an HTTP API server with:
 
 ### Indexer (`src/index/`, feature-gated)
 
-Note the directory is `src/index/` even though the Cargo feature is named `indexer`. The indexer ingests **channel-release snapshots** from releases.nixos.org — it does NOT walk git history or read a nixpkgs checkout (see `docs/indexer-rewrite/DESIGN.md` for the full specification and `ANALYSIS.md` for why the git-walking design was replaced):
+Note the directory is `src/index/` even though the Cargo feature is named `indexer`. The indexer ingests **channel-release snapshots** from releases.nixos.org — it does NOT walk git history or read a nixpkgs checkout (see `docs/indexer-rewrite/DESIGN.md` for the full specification and `docs/indexer-rewrite/ANALYSIS.md` for why the git-walking design was replaced):
 
 - `releases.rs`: S3 bucket listing (event-based XML parsing), release-name parsing, git-revision fetch, planning (diff against the `releases` ledger)
 - `snapshot.rs`: Streaming brotli + JSON parsing of `packages.json.br` (~380 MB decompressed, never materialized; era-tolerant field handling back to 2020)
@@ -129,7 +129,7 @@ Most are also exposed as CLI flags (see `src/cli.rs`); env vars are useful for t
 - `NXV_RELEASES_URL` — override the releases.nixos.org S3 endpoint for `nxv index` (tests, mirrors)
 - `NXV_GITHUB_API_BASE` — override the GitHub API base URL used by `nxv update`'s self-update check (tests, mirrors)
 - `NXV_FRONTEND_DIR` — serve `index.html`/`app.js`/`favicon.svg`/`tailwind.generated.css`/`fonts.css`/`fonts/*` from this directory on every request instead of the embedded copy, and disable the 24h `Cache-Control` for those routes. Used by the devshell `dev` command for live frontend reload (edit → browser refresh, no rebuild; `dev` also runs cargo-watch so `src/` changes rebuild and restart the server). Unset in production.
-- `NXV_GIT_REV` — set by the Nix flake build to embed the git rev in `--version`
+- `NXV_GIT_REV` — set by the Nix flake build and `release.yml` Intel macOS build to embed the git rev in `--version`
 
 ## Data Paths
 
@@ -239,9 +239,9 @@ confirmation; never merge it without explicit user approval.
 
 ### GitHub Actions Workflows
 
-- `ci.yml`: Runs on PRs and main - tests (cargo + nix), clippy, fmt, builds Docker latest on main
+- `ci.yml`: Runs on PRs and main - tests (cargo + nix), `nix flake show --all-systems`, clippy, fmt, builds Docker latest on main
 - `release-plz.yml`: On pushes to main - maintains the release PR; tags `vX.Y.Z` when it merges (see Releasing)
-- `release.yml`: Triggered by `v*` tags - builds static binaries, publishes to crates.io, pushes versioned Docker images
+- `release.yml`: Triggered by `v*` tags - builds Linux static musl and macOS (ARM64 via Nix, x86_64 via Cargo) binaries, publishes to crates.io, pushes versioned Docker images
 - `publish-index.yml`: Every 6 hours or manual - ingests new channel-release snapshots into the index (`--head-eval --report`, deliberately not `--strict`) and republishes to `index-latest` only when something was ingested (or `force_publish`); monitor anomalies turn the run red AFTER publishing instead of blocking it
 - `pages.yml`: Deploys the VitePress docs site (`website/`) to GitHub Pages on pushes to main
 - `flakehub-publish-tagged.yml`: Publishes tagged releases to FlakeHub
@@ -253,7 +253,7 @@ The default manifest URL is `https://github.com/utensils/nxv/releases/download/i
 To publish manually with signing:
 
 ```bash
-nxv publish --url-prefix "https://github.com/utensils/nxv/releases/download/index-latest" --secret-key keys/nxv.key
+nxv publish --url-prefix "https://github.com/utensils/nxv/releases/download/index-latest" --sign --secret-key keys/nxv.key
 ```
 
 Or trigger the workflow:

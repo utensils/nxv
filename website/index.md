@@ -37,7 +37,8 @@ features:
     title: Complete history
     details:
       Every channel-released nixpkgs version since 2016 — including nested sets
-      like <code>python3Packages</code> — at Hydra-built, cache-backed commits.
+      like <code>python313Packages</code> — at Hydra-built, cache-backed
+      commits.
   - icon:
       src: /icons/shield.svg
       alt: ''
@@ -45,7 +46,7 @@ features:
       height: 21
     title: Offline-first
     details:
-      Download the ~220MB index once and query locally — no network required
+      Download the ~240MB index once and query locally — no network required
       after the initial sync.
   - icon:
       src: /icons/shield-alert.svg
@@ -55,7 +56,7 @@ features:
     title: Security aware
     details:
       Clear indicators for insecure packages and known CVEs, with an opt-in
-      toggle to include them.
+      toggle to include them in the web UI.
 ---
 
 <div class="nxv-section-kicker">// quick example</div>
@@ -72,6 +73,9 @@ nxv search python --version 3.11
 # get the full version timeline
 nxv history python311
 
-# pin it in one line
-nix shell nixpkgs/e4a45f9#python27
+# jump straight into a pinned shell
+nxv run python 2.7
+
+# or pin a full commit hash directly with Nix
+nix shell nixpkgs/<full-commit-hash>#python311
 ```

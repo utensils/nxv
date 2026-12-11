@@ -47,15 +47,19 @@ searches are fast. If searches remain slow:
    ```bash
    nxv sync
    ```
-3. **Force full download**: Skip delta updates
+3. **Force full download**: Re-download the full index regardless of local state
    ```bash
    nxv sync --force
    ```
 
 ### Signature verification failed
 
-1. **Check clock**: Signature validation requires accurate time
-2. **Skip verification** (not recommended for production):
+1. **Check public key**: If using a custom or self-hosted manifest, pass its
+   matching key via `--public-key` or `NXV_PUBLIC_KEY`
+2. **Retry the sync**: A sync that lands in the brief window while a new
+   manifest and signature are being uploaded can fail verification — retrying
+   `nxv sync` resolves it
+3. **Skip verification** (not recommended for production):
    ```bash
    NXV_SKIP_VERIFY=1 nxv sync
    ```
@@ -76,7 +80,7 @@ stops without modifying either the existing index or the application.
 
 ### Disk full
 
-The compressed index download is ~220MB and unpacks to ~2.1GB of disk space:
+The compressed index download is ~240MB and unpacks to ~2.1GB of disk space:
 
 - Linux: `~/.local/share/nxv/`
 - macOS: `~/Library/Application Support/nxv/`
@@ -121,8 +125,8 @@ not need a nixpkgs checkout.
 ### Failed releases
 
 A release that fails to download or parse is retried automatically with
-exponential backoff; after repeated failures it is parked as `failed` in the
-ledger. To force a retry of parked releases:
+exponential backoff; after 5 failed attempts it is parked as `skipped` in the
+ledger. To force a retry of failed and skipped releases:
 
 ```bash
 nxv index --retry-failed

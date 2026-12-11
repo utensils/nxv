@@ -11,12 +11,12 @@
 
 **Find any version of any Nix package, instantly.**
 
-nxv indexes nearly a decade of nixpkgs channel releases to help you discover when packages were added, which versions existed, and the exact commit to use with `nix shell nixpkgs/<commit>#package`.
+nxv indexes a decade of nixpkgs channel releases to help you discover when packages were added, which versions existed, and the exact commit to use with `nix shell nixpkgs/<commit>#package`.
 
 ## Why nxv?
 
 Because sometimes you need Python 2.7 for that legacy project nobody wants to touch. Or Ruby 2.6 because the Gemfile hasn't been updated since the Obama administration.
-Instead of spending your afternoon spelunking through GitHub commits and praying to the Nix gods, just ask nxv. It's indexed 9+ years of nixpkgs history so you don't have to.
+Instead of spending your afternoon spelunking through GitHub commits and praying to the Nix gods, just ask nxv. It's indexed 10+ years of nixpkgs history so you don't have to.
 
 <p align="center">
   <img src="./docs/where-is-it.gif" alt="nxv in action" />
@@ -43,7 +43,7 @@ Or visit **<https://nxv.urandom.io>** to search in your browser.
 - **Version history** — See when each version was introduced and when it was superseded
 - **Multiple interfaces** — CLI tool, HTTP API server with web UI, or query via remote API
 - **NixOS module** — Run as a systemd service with automatic index updates
-- **Lightweight** — ~10MB static binary, ~220MB compressed index
+- **Lightweight** — ~10MB static binary (Linux), ~240MB compressed index
 
 ## How It Works
 
@@ -61,8 +61,8 @@ Or visit **<https://nxv.urandom.io>** to search in your browser.
 └─────────────────┘     └─────────────────┘     └─────────────────┘
 ```
 
-The indexer ingests Hydra-built channel-release snapshots from releases.nixos.org (back to 2016): `packages.json.br` for releases from 2020 onward, and `nix-env` evaluation of `nixexprs.tar.xz` for the earlier era. Every recorded commit is one where the package version verifiably existed — including nested package sets like `python3Packages.*` and `haskellPackages.*`.
-Users download a pre-built compressed index (~220MB) and query it locally or via the API server.
+The indexer ingests Hydra-built channel-release snapshots from releases.nixos.org (back to 2016): `packages.json.br` for releases from 2020 onward, and `nix-env` evaluation of `nixexprs.tar.xz` for the earlier era. Every recorded commit is one where the package version verifiably existed — including nested package sets like `python313Packages.*` and `haskellPackages.*`.
+Users download a pre-built compressed index (~240MB) and query it locally or via the API server.
 
 ## Installation
 
@@ -76,19 +76,28 @@ This installs a pre-built binary to `/usr/local/bin` (if writable) or `~/.local/
 
 ### Cargo
 
+Requires Rust 1.95+:
+
 ```bash
-cargo install nxv
+cargo install --locked nxv
 ```
 
 ### Nix
 
-```bash
-# Run directly
-nix run github:utensils/nxv -- search python
+`nxv` is available in `nixpkgs` and directly from this flake (`x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`):
 
-# Install to profile
+```bash
+# Run directly from nixpkgs
+NXV_API_URL=https://nxv.urandom.io nix run nixpkgs#nxv -- search python
+
+# Install from nixpkgs to profile
+nix profile install nixpkgs#nxv
+
+# Or install the latest commit from the upstream flake (also on FlakeHub)
 nix profile install github:utensils/nxv
 ```
+
+> **Intel macOS (`x86_64-darwin`)**: Nixpkgs 26.11 dropped `x86_64-darwin`, so the flake targets Linux and Apple Silicon. Intel macOS users can install via `install.sh`, the `nxv-x86_64-apple-darwin` release binary, or `cargo install --locked nxv`.
 
 Or add to your flake:
 
@@ -128,7 +137,7 @@ Shell completions for bash, zsh, and fish are included via `nxv completions <she
 nxv search python                    # Find all python packages
 nxv search python 3.11               # Search the closest attribute tier
 nxv search python 2.7.3 --all-depths # Include nested package-set members
-nxv search python --exact            # Exact name match only
+nxv search python --exact            # Exact attribute path match only
 nxv search "json parser" --desc      # Search descriptions (FTS)
 nxv search python --format json      # JSON output
 ```
@@ -160,9 +169,9 @@ nxv history python 3.11.0    # When was 3.11.0 available?
 ### Use a Found Version
 
 ```bash
-# After finding a commit hash from search results:
-nix shell nixpkgs/e4a45f9#python
-nix run nixpkgs/e4a45f9#python
+# After finding a full commit hash from search results:
+nix shell nixpkgs/<full-commit-hash>#python311
+nix run nixpkgs/<full-commit-hash>#python311
 ```
 
 ### Keeping nxv up to date
@@ -287,25 +296,28 @@ Run the API server as a systemd service with automatic updates:
 Run nxv as a container using the official image from GitHub Container Registry:
 
 ```bash
-# Run the API server (default command)
-docker run -p 8080:8080 ghcr.io/utensils/nxv:latest
+# 1. Download the index into a persistent volume
+docker run --rm -v nxv-data:/root/.local/share/nxv \
+  ghcr.io/utensils/nxv:latest sync
 
-# With persistent index storage
-docker run -p 8080:8080 -v nxv-data:/root/.local/share/nxv ghcr.io/utensils/nxv:latest
+# 2. Run the API server (bind 0.0.0.0 so -p 8080:8080 is reachable from the host)
+docker run -p 8080:8080 -v nxv-data:/root/.local/share/nxv \
+  ghcr.io/utensils/nxv:latest serve --host 0.0.0.0
 
-# Run other commands
-docker run ghcr.io/utensils/nxv:latest search python
-docker run ghcr.io/utensils/nxv:latest --help
+# Run one-off commands against the remote API or volume
+docker run --rm -e NXV_API_URL=https://nxv.urandom.io \
+  ghcr.io/utensils/nxv:latest search python
+docker run --rm ghcr.io/utensils/nxv:latest --help
 
 # Build an index (downloads channel snapshots from releases.nixos.org)
-docker run -v nxv-data:/root/.local/share/nxv \
+docker run --rm -v nxv-data:/root/.local/share/nxv \
   ghcr.io/utensils/nxv:latest index
 ```
 
 **Tags:**
 
 - `latest` — Latest build from main branch
-- `x.y.z` — Specific version (e.g., `0.3.0`)
+- `x.y.z` — Specific version (e.g., `0.7.5`)
 
 The image includes the indexer feature, timezone data, and CA certificates. By default it runs `nxv serve` on port 8080.
 
@@ -356,8 +368,8 @@ Generate distribution-ready artifacts with the `publish` command:
 nxv publish --output ./publish --url-prefix https://your-server.com/nxv
 
 # Files created:
-#   publish/index.db.zst   - Compressed SQLite database (~220MB)
-#   publish/bloom.bin      - Bloom filter for fast lookups (~330KB)
+#   publish/index.db.zst   - Compressed SQLite database (~240MB)
+#   publish/bloom.bin      - Bloom filter for fast lookups (~350KB)
 #   publish/manifest.json  - Manifest with URLs and checksums
 ```
 
@@ -584,7 +596,7 @@ The `manifest.json` format:
 | `NXV_FRONTEND_DIR` | `nxv serve` directory to serve frontend assets from disk (dev live reload) |
 | `NXV_RELEASES_URL` | Override the releases.nixos.org S3 endpoint for `nxv index` |
 | `NXV_GITHUB_API_BASE` | Override GitHub API base URL used by `nxv update` |
-| `GITHUB_TOKEN` | Optional GitHub token used by `nxv index --head-eval` |
+| `GITHUB_TOKEN` | Optional GitHub token used by `nxv update` and `nxv index --head-eval` |
 | `NXV_GIT_REV` | Build-time git revision embedded in `nxv --version` |
 | `NXV_VERIFY` | Set to `1` to verify curl-installer download against `SHA256SUMS.txt` |
 | `NXV_INSTALL_DIR` | Custom install directory for curl installer (default: `/usr/local/bin` if writable, else `~/.local/bin`) |
