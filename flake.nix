@@ -37,8 +37,8 @@
       flake = {
         # Overlay for use in NixOS/home-manager configs
         overlays.default = final: prev: {
-          nxv = inputs.self.packages.${prev.system}.nxv;
-          nxv-indexer = inputs.self.packages.${prev.system}.nxv-indexer;
+          nxv = inputs.self.packages.${prev.stdenv.hostPlatform.system}.nxv;
+          nxv-indexer = inputs.self.packages.${prev.stdenv.hostPlatform.system}.nxv-indexer;
         };
 
         # NixOS module for running nxv as a service
@@ -134,10 +134,7 @@
 
             NXV_GIT_REV = gitRev;
 
-            buildInputs = [
-              pkgs.openssl
-            ]
-            ++ lib.optionals pkgs.stdenv.isDarwin [
+            buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
               pkgs.libiconv
             ];
 
@@ -146,7 +143,7 @@
               pkgs.installShellFiles
             ];
           }
-          // lib.optionalAttrs pkgs.stdenv.isDarwin {
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
             # Xcode clang needs an explicit path to Nix-provided libiconv;
             # build scripts and the final link both look it up via -liconv.
             LIBRARY_PATH = "${pkgs.libiconv}/lib";
@@ -186,13 +183,6 @@
               cargoExtraArgs = "--features indexer";
               pname = "nxv-indexer";
 
-              buildInputs = commonArgs.buildInputs ++ [ pkgs.libgit2 ];
-
-              nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
-                pkgs.cmake
-                pkgs.git
-              ];
-
               postInstall = installCompletions;
 
               meta = {
@@ -209,7 +199,7 @@
           # scripts don't crash inside the sandbox.
           nxv-static =
             let
-              isLinux = pkgs.stdenv.isLinux;
+              isLinux = pkgs.stdenv.hostPlatform.isLinux;
               target =
                 if system == "aarch64-linux" then "aarch64-unknown-linux-musl" else "x86_64-unknown-linux-musl";
               pkgsMusl =
@@ -283,7 +273,7 @@
           # Cross-compile nxv to aarch64-linux-musl from x86_64-linux.
           nxv-static-aarch64 =
             let
-              isLinuxX86 = pkgs.stdenv.isLinux && system == "x86_64-linux";
+              isLinuxX86 = pkgs.stdenv.hostPlatform.isLinux && system == "x86_64-linux";
               target = "aarch64-unknown-linux-musl";
               pkgsMusl = pkgs.pkgsCross.aarch64-multiplatform-musl;
               muslCC = "${pkgsMusl.stdenv.cc}/bin/${pkgsMusl.stdenv.cc.targetPrefix}cc";
@@ -328,8 +318,6 @@
                   # Skip tests — can't run aarch64 binary on x86_64 without QEMU.
                   doCheck = false;
 
-                  nativeBuildInputs = muslBuildArgs.nativeBuildInputs ++ [ pkgs.installShellFiles ];
-
                   # Skip shell completions — can't run aarch64 binary on x86_64.
                   postInstall = "";
 
@@ -350,7 +338,7 @@
               '';
 
           nxv-docker =
-            if pkgs.stdenv.isLinux then
+            if pkgs.stdenv.hostPlatform.isLinux then
               pkgs.dockerTools.buildLayeredImage {
                 name = "nxv";
                 tag = crateInfo.version;
@@ -360,7 +348,6 @@
                   nxv-indexer
                   pkgs.cacert
                   pkgs.tzdata
-                  pkgs.git
                 ];
 
                 config = {
@@ -511,7 +498,7 @@
                 value = "1";
               }
             ]
-            ++ lib.optionals pkgs.stdenv.isDarwin [
+            ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
               {
                 name = "LIBRARY_PATH";
                 value = "${pkgs.libiconv}/lib";
@@ -594,9 +581,6 @@
                 help = "static WCAG + HTML5 validation of frontend/index.html";
                 command = ''
                   set -euo pipefail
-                  # Ignore CSS messages — the bundled vnu.jar predates Tailwind v4
-                  # (oklch, @theme, @layer, color-mix). Our static WCAG script
-                  # handles the design-token checks instead.
                   # Ignore CSS messages — the bundled vnu.jar predates Tailwind v4
                   # (oklch, @theme, @layer, color-mix). Our static WCAG script
                   # handles the design-token checks instead. Also skip the

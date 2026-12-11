@@ -324,7 +324,12 @@ impl S3Client {
 
             match (page.is_truncated, page.next_continuation_token) {
                 (true, Some(token)) => continuation = Some(token),
-                _ => break,
+                (true, None) => {
+                    return Err(NxvError::NetworkMessage(format!(
+                        "S3 listing for prefix {prefix:?} returned IsTruncated=true without NextContinuationToken"
+                    )));
+                }
+                (false, _) => break,
             }
         }
 
@@ -386,36 +391,62 @@ fn parse_list_page(xml: &str) -> Result<ListPage> {
     use quick_xml::events::Event;
 
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
 
     let mut page = ListPage::default();
     let mut path: Vec<String> = Vec::new();
+    let mut text_buf = String::new();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                path.push(String::from_utf8_lossy(e.name().as_ref()).to_string());
+                path.push(e.name().as_ref().to_string());
+                text_buf.clear();
             }
             Ok(Event::End(_)) => {
-                path.pop();
-            }
-            Ok(Event::Text(t)) => {
-                let text = t.decode().map_err(|e| {
-                    NxvError::NetworkMessage(format!("bad XML text in S3 listing: {e}"))
-                })?;
+                let text = text_buf.trim();
                 match path.last().map(String::as_str) {
                     Some("Prefix")
                         if path.len() >= 2 && path[path.len() - 2] == "CommonPrefixes" =>
                     {
-                        page.common_prefixes.push(text.to_string());
+                        if !text.is_empty() {
+                            page.common_prefixes.push(text.to_string());
+                        }
                     }
                     Some("IsTruncated") => page.is_truncated = text == "true",
-                    Some("NextContinuationToken") => {
+                    Some("NextContinuationToken") if !text.is_empty() => {
                         page.next_continuation_token = Some(text.to_string());
                     }
                     _ => {}
                 }
+                text_buf.clear();
+                path.pop();
             }
+            Ok(Event::Text(t)) => {
+                text_buf.push_str(&t.xml10_content());
+            }
+            Ok(Event::CData(c)) => {
+                text_buf.push_str(&c.xml10_content());
+            }
+            Ok(Event::GeneralRef(r)) => match r.resolve_char_ref() {
+                Ok(Some(ch)) => text_buf.push(ch),
+                Ok(None) => match r.as_ref() {
+                    "amp" => text_buf.push('&'),
+                    "lt" => text_buf.push('<'),
+                    "gt" => text_buf.push('>'),
+                    "quot" => text_buf.push('"'),
+                    "apos" => text_buf.push('\''),
+                    other => {
+                        return Err(NxvError::NetworkMessage(format!(
+                            "unknown XML entity &{other}; in S3 listing"
+                        )));
+                    }
+                },
+                Err(e) => {
+                    return Err(NxvError::NetworkMessage(format!(
+                        "bad XML character reference in S3 listing: {e}"
+                    )));
+                }
+            },
             Ok(Event::Eof) => break,
             Ok(_) => {}
             Err(e) => {
@@ -658,6 +689,22 @@ mod tests {
         assert!(!page.is_truncated);
         assert!(page.next_continuation_token.is_none());
         assert!(page.common_prefixes.is_empty());
+    }
+
+    #[test]
+    fn test_parse_list_page_with_xml_entities() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>abc&amp;def&#x3D;1</NextContinuationToken>
+  <CommonPrefixes>
+    <Prefix>nixpkgs/foo&amp;bar&#47;</Prefix>
+  </CommonPrefixes>
+</ListBucketResult>"#;
+        let page = parse_list_page(xml).unwrap();
+        assert!(page.is_truncated);
+        assert_eq!(page.next_continuation_token.as_deref(), Some("abc&def=1"));
+        assert_eq!(page.common_prefixes, vec!["nixpkgs/foo&bar/"]);
     }
 
     #[test]
