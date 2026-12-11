@@ -128,7 +128,7 @@ Most are also exposed as CLI flags (see `src/cli.rs`); env vars are useful for t
 - `NXV_SECRET_KEY` — minisign secret key (path or contents) for `nxv publish` signing
 - `NXV_RELEASES_URL` — override the releases.nixos.org S3 endpoint for `nxv index` (tests, mirrors)
 - `NXV_GITHUB_API_BASE` — override the GitHub API base URL used by `nxv update`'s self-update check (tests, mirrors)
-- `NXV_FRONTEND_DIR` — serve `index.html`/`app.js`/`favicon.svg` from this directory on every request instead of the embedded copy, and disable the 24h `Cache-Control` for those routes. Used by the devshell `dev` command for live frontend reload (edit → browser refresh, no rebuild; `dev` also runs cargo-watch so `src/` changes rebuild and restart the server). Unset in production.
+- `NXV_FRONTEND_DIR` — serve `index.html`/`app.js`/`favicon.svg`/`tailwind.generated.css`/`fonts.css`/`fonts/*` from this directory on every request instead of the embedded copy, and disable the 24h `Cache-Control` for those routes. Used by the devshell `dev` command for live frontend reload (edit → browser refresh, no rebuild; `dev` also runs cargo-watch so `src/` changes rebuild and restart the server). Unset in production.
 - `NXV_GIT_REV` — set by the Nix flake build to embed the git rev in `--version`
 
 ## Data Paths
@@ -267,3 +267,4 @@ gh workflow run publish-index.yml
 - `CACHIX_AUTH_TOKEN`: Nix binary cache
 - `CARGO_REGISTRY_TOKEN`: crates.io publishing
 - `NXV_SIGNING_KEY`: Manifest signing (minisign secret key)
+- `RELEASE_PLZ_APP_ID` / `RELEASE_PLZ_APP_PRIVATE_KEY`: GitHub App credentials for release-plz PRs and tags

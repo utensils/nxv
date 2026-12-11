@@ -11,27 +11,10 @@
       "MultiEdit",
       "Write",
       "WebFetch",
-      "WebSearch",
-      "mcp__postgres__query"
+      "WebSearch"
     ]
   },
   "enabledMcpjsonServers": [
-    "deadmansnitch",
-    "coroot",
-    "nixos",
-    "playwright"
-  ],
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash(git commit*)",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "format"
-          }
-        ]
-      }
-    ]
-  }
+    "nixos"
+  ]
 }

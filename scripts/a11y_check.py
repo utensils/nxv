@@ -175,12 +175,9 @@ CONTRAST_PAIRS: list[tuple[str, str, str]] = [
     # accent / semantic on ground
     ("nix-300", "ink-0", "text"),
     ("nix-400", "ink-0", "text"),
-    ("phos-400", "ink-0", "text"),
     ("amber-glow", "ink-0", "text"),
     ("red-glow", "ink-0", "text"),
     ("green-glow", "ink-0", "text"),
-    # primary button: white text on nix-600
-    # we synthesize "white" below
 ]
 
 
@@ -191,7 +188,7 @@ def audit_contrast(
         report.warn(
             "theme-tokens",
             "no `--color-*: oklch(...)` tokens found in @theme block",
-            hint="skipped contrast audit — verify the inline <style type=\"text/tailwindcss\"> block is present",
+            hint="skipped contrast audit — verify the @theme block in frontend/tailwind.src.css is present",
         )
         return
 

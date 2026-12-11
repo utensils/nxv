@@ -145,8 +145,9 @@ nxv index --since 2023-01-01 --until 2024-01-01
 Monitors check each snapshot **before** anything is written: attribute count
 floors, rolling baselines, sentinel packages (firefox, thunderbird, nh,
 python3Packages.requests), birth/death anomalies, and head lag. With `--strict`,
-warnings become fatal (this is what CI uses). `--report report.json` writes the
-end-of-run coverage report.
+warnings become fatal. CI deliberately omits `--strict` so valid ingested
+progress is published first, then fails the workflow on anomalies in the final
+alerting step. `--report report.json` writes the end-of-run coverage report.
 
 ### Staying Current During Channel Stalls
 
@@ -320,17 +321,17 @@ attribute path and not by version string alone:
 - Version string alone would be wrong in the obvious direction — `nxv` 0.7.1 has
   nothing to do with `zeronet` 0.7.1.
 - Attribute path alone would be wrong in the subtle direction. Each
-  `(attribute_path, version)` row keeps the `known_vulnerabilities` of its newest
-  observation and is never backfilled, so an advisory added after an attribute
-  stopped shipping a version never reaches that row. `emacs` 28.2 retired in
-  2023 holding no advisory while `emacs28` 28.2 carried the identical build until
-  2025 and picked up CVE-2024-53920.
+  `(attribute_path, version)` row keeps the `known_vulnerabilities` of its
+  newest observation and is never backfilled, so an advisory added after an
+  attribute stopped shipping a version never reaches that row. `emacs` 28.2
+  retired in 2023 holding no advisory while `emacs28` 28.2 carried the identical
+  build until 2025 and picked up CVE-2024-53920.
 
 Name scoping answers "does this software version have a known advisory". That is
 a broader question than "will nix refuse to build this attribute at this
 revision" — for the latter, read `known_vulnerabilities` off the version itself
-(`/packages/{attr}/versions/{version}/first`), which is what the copy-to-clipboard
-commands use to decide on `NIXPKGS_ALLOW_INSECURE`.
+(`/packages/{attr}/versions/{version}/first`), which is what the
+copy-to-clipboard commands use to decide on `NIXPKGS_ALLOW_INSECURE`.
 
 ## Troubleshooting
 

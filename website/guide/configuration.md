@@ -24,10 +24,10 @@ the index.
 
 ### Index Updates
 
-| Variable           | Description                                                                                     | Default         |
-| ------------------ | ----------------------------------------------------------------------------------------------- | --------------- |
-| `NXV_MANIFEST_URL` | Custom manifest URL for index downloads                                                         | GitHub releases |
-| `NXV_PUBLIC_KEY`   | Custom public key for manifest verification                                                     | Built-in key    |
+| Variable           | Description                                                                                                       | Default         |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------- | --------------- |
+| `NXV_MANIFEST_URL` | Custom manifest URL for index downloads                                                                           | GitHub releases |
+| `NXV_PUBLIC_KEY`   | Custom public key for manifest verification                                                                       | Built-in key    |
 | `NXV_SKIP_VERIFY`  | Skip manifest signature verification with `1`/`true`/`yes`/`on`; `0`/`false`/`no`/`off` keep verification enabled | `false`         |
 
 These index variables apply to `nxv sync`. `nxv update` only updates the
@@ -47,18 +47,21 @@ application and does not read index configuration.
 | `NXV_FRONTEND_DIR`       | Serve frontend assets from this directory (disables 24h cache) | Embedded    |
 
 `NXV_FRONTEND_DIR` is intended for development: set it to the checkout's
-`frontend/` directory and edits to `index.html`, `app.js`, or `favicon.svg` are
-picked up on the next request without rebuilding. Leave unset in production to
-serve the embedded copy with a 24h `Cache-Control`.
+`frontend/` directory and edits to `index.html`, `app.js`, `favicon.svg`,
+`tailwind.generated.css`, `fonts.css`, or `fonts/*` are picked up on the next
+request without rebuilding. Leave unset in production to serve the embedded copy
+with a 24h `Cache-Control`.
 
 ### Indexing & Publishing
 
 These only apply to builds with the `indexer` feature:
 
-| Variable           | Description                                              | Default              |
-| ------------------ | -------------------------------------------------------- | -------------------- |
-| `NXV_SECRET_KEY`   | Minisign secret key (path or contents) for `nxv publish` | None                 |
-| `NXV_RELEASES_URL` | Override the releases.nixos.org endpoint for `nxv index` | `releases.nixos.org` |
+| Variable              | Description                                              | Default              |
+| --------------------- | -------------------------------------------------------- | -------------------- |
+| `NXV_SECRET_KEY`      | Minisign secret key (path or contents) for `nxv publish` | None                 |
+| `NXV_RELEASES_URL`    | Override the releases.nixos.org endpoint for `nxv index` | `releases.nixos.org` |
+| `GITHUB_TOKEN`        | Optional GitHub token for `nxv index --head-eval`        | None                 |
+| `NXV_GITHUB_API_BASE` | Override GitHub API base URL used by `nxv update`        | `api.github.com`     |
 
 ### Output
 
@@ -78,7 +81,8 @@ nxv stores data in platform-specific directories:
 Files stored:
 
 - `index.db` - SQLite database with package versions
-- `bloom.bin` - Bloom filter for fast negative lookups
+- `index.bloom` - Bloom filter for fast negative lookups (derived from the db
+  filename; the distributed release artifact is named `bloom.bin`)
 
 ## Example Configurations
 

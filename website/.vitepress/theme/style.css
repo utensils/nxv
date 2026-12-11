@@ -44,7 +44,9 @@
   --fog-1: oklch(0.96 0.006 264);
   --fog-2: oklch(0.8 0.03 264);
   --fog-3: oklch(0.66 0.04 264);
-  --fog-4: oklch(0.56 0.04 264);
+  /* Raised from 0.56 to 0.62 to clear WCAG 2.1 AA (≥4.5:1) on --ink-850/800/700,
+     matching frontend/tailwind.src.css. */
+  --fog-4: oklch(0.62 0.04 264);
 
   /* ---------- Nix blue — the brand accent ---------- */
   --nix-300: oklch(0.82 0.09 250);
@@ -346,7 +348,7 @@ div[class*='language-'] code,
 }
 
 :focus-visible {
-  outline: 2px solid var(--ring);
+  outline: 3px solid var(--ring);
   outline-offset: 2px;
   border-radius: var(--radius-xs);
 }

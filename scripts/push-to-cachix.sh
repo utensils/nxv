@@ -70,6 +70,9 @@ while [[ $# -gt 0 ]]; do
             show_help
             ;;
         -c|--cache)
+            if [[ $# -lt 2 ]]; then
+                error "Option $1 requires a cache name argument"
+            fi
             CACHE_NAME="$2"
             shift 2
             ;;
@@ -129,7 +132,7 @@ fi
 info "Calculating runtime closure..."
 RUNTIME_PATHS=$(nix path-info -r "$RESULT_PATH" 2>/dev/null)
 RUNTIME_COUNT=$(echo "$RUNTIME_PATHS" | wc -l)
-RUNTIME_SIZE=$(nix path-info -rS "$RESULT_PATH" 2>/dev/null | tail -1 | awk '{print $2}' | numfmt --to=iec-i --suffix=B 2>/dev/null || echo "unknown")
+RUNTIME_SIZE=$(nix path-info -S "$RESULT_PATH" 2>/dev/null | awk '{print $2}' | numfmt --to=iec-i --suffix=B 2>/dev/null || echo "unknown")
 success "Runtime closure: ${BOLD}$RUNTIME_COUNT${NC} paths (${BOLD}$RUNTIME_SIZE${NC})"
 
 # Get build closure if requested
@@ -161,7 +164,7 @@ info "Total unique paths to push: ${BOLD}$TOTAL_COUNT${NC}"
 # Show notable packages being pushed (relevant for nxv)
 echo ""
 info "Notable packages:"
-NOTABLE=$(echo "$ALL_PATHS" | grep -E '(rust|openssl|sqlite|libgit2|zstd|libiconv)' | head -15 || true)
+NOTABLE=$(echo "$ALL_PATHS" | grep -E '(rust|sqlite|zstd|libiconv)' | head -15 || true)
 if [[ -n "$NOTABLE" ]]; then
     while read -r path; do
         pkg_name=$(basename "$path")

@@ -79,8 +79,7 @@ Diagnostics stay on stderr in either case.
 
 ### run
 
-Resolve indexed package versions and open one interactive shell containing
-them.
+Resolve indexed package versions and open one interactive shell containing them.
 
 ```bash
 nxv run <PACKAGE> [VERSION] [options]
@@ -93,7 +92,7 @@ nxv run <PACKAGE> [VERSION] [options]
 | `-V, --version <VERSION>`    | Primary version (alternative to positional)   |
 | `-e, --exact`                | Match exact attribute paths for every package |
 | `--all-depths`               | Include nested depths in version searches     |
-| `--with <PACKAGE[@VERSION]>` | Add another package; may be repeated           |
+| `--with <PACKAGE[@VERSION]>` | Add another package; may be repeated          |
 
 **Examples:**
 
@@ -488,6 +487,6 @@ Tab-separated values for scripts (with a header row):
 
 ```
 PACKAGE	VERSION	COMMIT	DATE	DESCRIPTION
-python311	3.11.4	abc1234	2023-06-15	High-level dynamically-typed programming language
-python311	3.11.3	def5678	2023-04-05	High-level dynamically-typed programming language
+python311	3.11.4	abc1234567890abcdef1234567890abcdef12345	2023-06-15	High-level dynamically-typed programming language
+python311	3.11.3	def5678901234abcdef5678901234abcdef56789	2023-04-05	High-level dynamically-typed programming language
 ```

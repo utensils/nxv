@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths-ignore:
       - '**.md'
+      - '!src/skill/SKILL.md'
+      - '!.claude/skills/nxv/SKILL.md'
+      - '!.agents/skills/nxv/SKILL.md'
       - 'LICENSE'
       - '.gitignore'
       - 'docs/**'
@@ -12,6 +15,9 @@ on:
     branches: [main]
     paths-ignore:
       - '**.md'
+      - '!src/skill/SKILL.md'
+      - '!.claude/skills/nxv/SKILL.md'
+      - '!.agents/skills/nxv/SKILL.md'
       - 'LICENSE'
       - '.gitignore'
       - 'docs/**'
@@ -59,10 +65,10 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy (default features)
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Clippy (indexer feature)
-        run: cargo clippy --features indexer -- -D warnings
+        run: cargo clippy --features indexer --all-targets -- -D warnings
 
       - name: Build
         run: cargo build --release
@@ -70,14 +76,11 @@ jobs:
       - name: Build with indexer
         run: cargo build --release --features indexer
 
-      - name: Run unit tests
+      - name: Run tests
         run: cargo test
 
-      - name: Run unit tests with indexer
+      - name: Run tests with indexer
         run: cargo test --features indexer
-
-      - name: Run integration tests
-        run: cargo test --test integration
 
   nix:
     name: Nix Flake Check
